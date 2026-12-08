@@ -1,0 +1,34 @@
+{
+  "workbook": "Slat Conveyor costing POC",
+  "sheets": {
+    "Slat Conveyor_Costing_Summary": {
+      "purpose": "Product selection, specifications and final costing",
+      "known_outputs": ["L23"],
+      "known_input_examples": ["H13", "H17"],
+      "note": "Review all selection and specification cells with the workbook owner before treating them as validated input mappings."
+    },
+    "Slat Conveyor_Work_out": {
+      "purpose": "Mechanical manufacturing workout",
+      "known_section_totals": ["O21", "O33", "O46", "O53", "N56", "O63", "O69"],
+      "known_output": "O71"
+    },
+    "Material_Rate": {
+      "purpose": "Structural section rates, raw material rates and finishing rates",
+      "note": "Purchase-rate cells require confirmation from the purchase department."
+    },
+    "Motor_GB": {
+      "purpose": "AC motor capacity and geared motor pricing",
+      "note": "Motor and gearbox catalog/rate data requires confirmation."
+    },
+    "Calculation sheet": {
+      "purpose": "Mass, speed, torque and motor power calculations",
+      "known_outputs": ["E57", "E58", "E74", "E75"],
+      "external_dependency": {
+        "cell": "E39",
+        "source_formula": "='[4]8. Technical comparison'!L120",
+        "cached_value_in_source_workbook": 2.5151312086203665,
+        "note": "The source workbook is not included. Cached value exists, but freshness cannot be verified. Ask the user to confirm or supply the source workbook/value before relying on this dependency."
+      }
+    }
+  }
+}

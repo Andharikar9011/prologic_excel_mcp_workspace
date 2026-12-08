@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Excel Costing Workspace</title>
+  <link rel="stylesheet" href="/static/workspace.css">
+  <script src="/static/workspace.js?v=rfq-editor-1" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">▦</span> Excel Costing</div>
+    <nav aria-label="Workspace">
+      <a href="#overview">Overview</a>
+      <a href="#files">Files</a>
+      <a href="#mapping">Template mapping</a>
+      <a href="#rfq-review">RFQ review</a>
+      <a href="#catalogs">Catalogs</a>
+      <a href="#search">Product search</a>
+      <a href="#run-history">Run history</a>
+    </nav>
+    <div class="local"><span></span> Local workspace</div>
+  </aside>
+  <main>
+    <header id="overview">
+      <h1>Costing workspace</h1>
+      <p>Manage your Excel template and product catalogs.</p>
+    </header>
+    <p id="workspace-error" role="alert" hidden></p>
+    <div class="summary">
+      <section class="panel">
+        <h2>Current template</h2>
+        <strong id="template-name">Loading…</strong>
+        <p id="template-origin"></p>
+      </section>
+      <section class="panel">
+        <h2>Catalogs indexed</h2>
+        <strong class="count" id="catalog-count">—</strong>
+      </section>
+      <section class="panel">
+        <h2>Costing runs</h2>
+        <p id="run-overview">Loading runs…</p>
+      </section>
+    </div>
+    <section class="panel" id="files">
+      <h2>Workspace files</h2>
+      <form id="upload-form">
+        <div class="form-grid">
+          <label>File category
+            <select name="kind" id="upload-kind">
+              <option value="template">Costing template</option>
+              <option value="instructions">Process instructions</option>
+              <option value="rfq">RFQ</option>
+              <option value="catalog">Cost center or catalog</option>
+              <option value="supplement">Supplementary workbook</option>
+            </select>
+          </label>
+          <label>File <input type="file" name="file" required></label>
+          <label>Version
+            <select name="replaces" id="upload-replaces"><option value="">New file</option></select>
+          </label>
+          <button type="submit">Upload file</button>
+        </div>
+        <p id="upload-status" role="status"></p>
+      </form>
+      <div id="upload-list"></div>
+    </section>
+    <section class="panel" id="mapping">
+      <h2>Template mapping</h2>
+      <form id="mapping-form">
+        <div class="form-grid">
+          <label>Template <select id="mapping-template"><option value="">Bundled conveyor template</option><!-- template options --></select></label>
+          <label>Process instructions <select id="mapping-instructions"><option value="">Choose process instructions</option><!-- instructions options --></select></label>
+          <button type="button" id="mapping-load" class="secondary">Load draft</button>
+        </div>
+        <p>Review candidate cells before saving. Each row describes an input, rate, or output.</p>
+        <label>Mapping fields (JSON)
+          <textarea id="mapping-fields" rows="12" spellcheck="false" required disabled></textarea>
+        </label>
+        <button type="submit" id="mapping-save" disabled>Save draft version</button>
+        <p id="mapping-status" role="status"></p>
+      </form>
+    </section>
+    <section class="panel" id="dependencies">
+      <h2>Supplementary sheets and external links</h2>
+      <p>Uses the template selected above. Map each external formula to an upload or record an approved override.</p>
+      <button type="button" id="dependency-load" class="secondary">Inspect dependencies</button>
+      <p id="dependency-status" role="status"></p>
+      <div id="dependency-list"></div>
+    </section>
+    <section class="panel" id="rfq-review">
+      <h2>RFQ review</h2>
+      <form id="rfq-extract-form">
+        <p>Uses the template selected above. Upload a spreadsheet RFQ with Field and Value columns.</p>
+        <div class="form-grid">
+          <label>RFQ workbook <select id="rfq-file" required></select></label>
+          <button type="submit">Extract RFQ fields</button>
+        </div>
+        <p id="rfq-status" role="status"></p>
+      </form>
+      <div id="rfq-results" class="table-wrap"></div>
+      <div id="rfq-editor"></div>
+      <div id="price-review" class="subsection" hidden>
+        <h3>Catalog price review</h3>
+        <form id="price-find">
+          <div class="form-grid">
+            <label>Product name or model <input id="price-query" maxlength="250" required></label>
+            <button type="submit">Find catalog prices</button>
+          </div>
+          <p id="price-status" role="status"></p>
+        </form>
+        <div id="price-candidates" class="table-wrap"></div>
+        <div id="price-approvals"></div>
+        <section class="subsection">
+          <h3>Calculate</h3>
+          <button type="button" id="run-review">Review calculation</button>
+          <p id="run-status" role="status"></p>
+          <div id="run-details"></div>
+        </section>
+      </div>
+    </section>
+    <section class="panel" id="catalogs">
+      <h2>Registered catalogs</h2>
+      <div id="catalog-list"><p>Loading catalogs…</p></div>
+      <form id="catalog-preview-form" class="subsection">
+        <h3>Register a catalog</h3>
+        <div class="form-grid">
+          <label>Excel file <select id="catalog-file" required></select></label>
+          <button type="submit">Preview workbook</button>
+        </div>
+      </form>
+      <form id="catalog-register-form" hidden>
+        <div class="form-grid">
+          <label>Name <input name="name" maxlength="180" required></label>
+          <label>Source ID <input name="source_id" pattern="[a-z0-9][a-z0-9_\-]{0,63}" required></label>
+          <label>Category <input name="category" maxlength="120"></label>
+        </div>
+        <p>Choose worksheets and confirm their header rows and column numbers.</p>
+        <div id="sheet-mappings"></div>
+        <button type="submit">Register and index</button>
+      </form>
+      <form id="catalog-refresh-form" class="subsection">
+        <h3>Refresh a catalog</h3>
+        <div class="form-grid">
+          <label>Registered catalog <select name="source_id" id="refresh-source" required></select></label>
+          <label>Replacement file <select name="file" id="refresh-file"></select></label>
+          <button type="submit">Refresh index</button>
+        </div>
+      </form>
+      <p id="catalog-status" role="status"></p>
+    </section>
+    <section class="panel" id="search">
+      <h2>Product search</h2>
+      <form id="product-search">
+        <div class="form-grid">
+          <label>Product name or model <input name="query" maxlength="250" required placeholder="e.g. inductive sensor"></label>
+          <label>Source <select name="source_id" id="search-source"></select></label>
+          <button type="submit">Search</button>
+        </div>
+        <details>
+          <summary>Filters</summary>
+          <div class="form-grid">
+            <label>Manufacturer <input name="manufacturer"></label>
+            <label>Category <input name="category"></label>
+            <label>Currency <input name="currency"></label>
+            <label>Minimum price <input name="min_price" inputmode="decimal"></label>
+            <label>Maximum price <input name="max_price" inputmode="decimal"></label>
+          </div>
+        </details>
+      </form>
+      <p id="search-status" role="status"></p>
+      <div id="search-results" class="table-wrap"></div>
+      <div id="search-pagination" class="form-grid" hidden>
+        <button type="button" id="previous-results" class="secondary">Previous</button>
+        <button type="button" id="next-results" class="secondary">Next</button>
+      </div>
+    </section>
+    <section class="panel" id="run-history">
+      <h2>Run history</h2>
+      <div class="form-grid">
+        <button type="button" id="history-refresh" class="secondary">Refresh runs</button>
+        <button type="button" id="history-previous" class="secondary" hidden>Previous</button>
+        <button type="button" id="history-next" class="secondary" hidden>Next</button>
+      </div>
+      <p id="history-status" role="status"></p>
+      <div id="history-runs"></div>
+    </section>
+  </main>
+</body>
+</html>

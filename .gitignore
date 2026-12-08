@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+workbooks/sessions/*
+workbooks/slat_conveyor_result_*
+
+data/*.db
+data/*.db-*
+.pytest_cache/
+*.log
+
+data/workspace_uploads/
+data/sources/.workspace-uploads/

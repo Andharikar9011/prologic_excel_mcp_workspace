@@ -1,0 +1,20 @@
+fastmcp>=2.0.0,<3
+
+# Excel workbook reading, writing and editing (MIT)
+openpyxl>=3.1.2
+
+# Multi-format Excel reading: xls, xlsx, xlsm, xlsb, ods (MIT)
+python-calamine>=0.10.0
+
+# Legacy .xls workbook reading (BSD-3-Clause)
+xlrd>=2.0.2
+
+# Data processing and transformation (BSD-3-Clause)
+pandas>=2.2.0
+
+rapidfuzz>=3.0.0
+pytest>=8.0.0
+pydantic>=2.0
+starlette>=0.47
+uvicorn>=0.34
+
