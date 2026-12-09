@@ -43,3 +43,28 @@ Codex should add `pytest` tests as it implements new modules. `test_engine.py` m
 ## Automated browser-workspace acceptance
 
 `COSTING_TEST_LIBREOFFICE=1 python -m pytest -q test_acceptance.py` runs the synthetic RFQ-to-download flow with a real LibreOffice installation. This exercises the web API used by the browser and verifies the exported totals, formulas, and audit evidence against a fixed reference. Workbook-owner acceptance uses the actual approved mapping and a human-completed costing workbook.
+
+## Playwright visual workflow
+
+Install the frontend dependencies and Chromium once, then run the browser test from the repository root:
+
+```bash
+npm ci --prefix web/frontend
+cd web/frontend
+npx playwright install chromium
+npm run test:e2e
+```
+
+The test uses the repository's Python environment and LibreOffice. It starts a temporary workspace with its own database and calculation sessions. It verifies canvas rendering, node palette alignment, validation, two real calculations using RFQ 002 and RFQ 003, side-by-side outputs, and both downloads. Screenshots and ZIP downloads are saved under `web/frontend/test-results`. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to test with an existing Chromium executable, or `COSTING_PYTHON` to use another configured Python environment.
+
+## Phase 2 extraction contract
+
+Run `python -m pytest -q test_rfq_analysis.py` to verify local citation anchors, invalid citation rejection, independent extraction storage, template revision mapping, formula protection, and exact unit conversions. The P2-02 tests submit deterministic extraction proposals. A live Codex connection is covered in P2-03.
+
+For the opt-in live browser test of P2-03, run `COSTING_TEST_CODEX=1 npm run test:e2e --prefix web/frontend` with authenticated local Codex and Playwright Chromium available. It uses a synthetic RFQ and verifies that the live proposal is saved before a workbook is selected, then checks the workbook mapping screen.
+
+### AI costing review and application
+
+Run `COSTING_TEST_LIBREOFFICE=1 python -m pytest -q test_acceptance.py -k ai_costing` to exercise saved extraction and mapping drafts with synthetic RFQ evidence. The test verifies that approval is blocked until conflicting inputs are resolved, rejects an outdated approval fingerprint, and calculates separate runs using a supplementary workbook with exact cell evidence, a named manual value, and a selected RFQ citation. It also checks a manual product price, preservation of the original workbook and output formula, and the inputs recorded in each audit ZIP.
+
+The browser test in `web/frontend/tests/codex-analysis.spec.js` uses saved synthetic proposals to verify the full-screen review prompt and visual source nodes for a Single Value and multiple supplementary uploads.

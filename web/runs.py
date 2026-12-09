@@ -4,22 +4,34 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from product_retrieval.indexer import normalized
 from product_retrieval.registry import workbook_hash
 
+from .ai_review import AiReview, build_ai_fields, resolve_value
 from .catalogs import catalog_action
 from .dependencies import dependency_report
+from .graphs import Graph, build_plan, get_graph
 from .mappings import get_mapping_draft
 from .prices import create_schema as create_price_schema
 from .rfq import ExtractionRequest, review_rfq
 
 
+class WorkflowSources(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    catalogs: list[str] = Field(default_factory=list, max_length=25)
+    supplements: list[str] = Field(default_factory=list, max_length=25)
+
+
 class RunReview(ExtractionRequest):
     prices: dict[str, int] = Field(default_factory=dict, max_length=100)
+    workflow: WorkflowSources | None = None
+    workflow_id: str | None = Field(default=None, max_length=64)
+    ai: AiReview | None = None
 
 
 class RunApproval(RunReview):
@@ -34,10 +46,26 @@ def build_review(request, data):
     registry = request.app.state.registry
     store = request.app.state.uploads
     draft = get_mapping_draft(request, data.template_id)
-    rfq = review_rfq(request, data, draft)
-    external = dependency_report(request, data.template_id)["external"]
     blockers = []
-    if not rfq["fields"]:
+    ai_context = None
+    if data.ai is not None:
+        rfq, ai_context = build_ai_fields(request, data, draft, blockers)
+    else:
+        rfq = review_rfq(request, data, draft)
+    external = dependency_report(request, data.template_id)["external"]
+    if data.workflow_id:
+        graph = Graph.model_validate_json(get_graph(request, data.workflow_id)["graph_json"])
+        validation = build_plan(request, graph)
+        plan = validation["plan"]
+        if plan is None:
+            blockers.extend(validation["errors"])
+        elif (plan["rfq_id"] != data.rfq_id or plan["template_id"] != data.template_id
+              or data.workflow is None or plan["workflow"] != data.workflow.model_dump()):
+            blockers.append("The selected files differ from the finalized workflow. Finalize the edited graph again.")
+        elif plan["instructions_id"] and plan["instructions_id"] != draft["instructions_id"]:
+            blockers.append("Select the connected process instructions in Template mapping and save the draft.")
+
+    if not rfq["fields"] and data.ai is None:
         blockers.append("Map RFQ input fields in Template mapping before approving a run.")
     uploads = {item["upload_id"]: item for item in store.list()}
 
@@ -48,8 +76,25 @@ def build_review(request, data):
         ):
             blockers.append(f"Select the current {caption} version.")
     for field in rfq["fields"]:
-        if field["status"] != "ready_for_review":
+        if field["status"] != "ready_for_review" and data.ai is None:
             blockers.append(f'Review {field["label"]} in the RFQ ({field["status"].replace("_", " ")}).')
+    connected = None
+    if data.workflow is not None:
+        catalogs = {source["source_id"]: source for source in registry.list() if source["indexed_at"]}
+        connected = {"catalogs": [], "supplements": []}
+        for source_id in sorted(set(data.workflow.catalogs)):
+            saved = catalogs.get(source_id)
+            if saved is None:
+                blockers.append(f"Connect an indexed catalog for {source_id}.")
+            else:
+                connected["catalogs"].append({key: saved[key] for key in ("source_id", "sha256", "indexed_at")})
+        for upload_id in sorted(set(data.workflow.supplements)):
+            saved = uploads.get(upload_id)
+            if not saved or saved["kind"] != "supplement" or not saved["is_latest"]:
+                blockers.append("Reconnect a current supplementary workbook.")
+            else:
+                connected["supplements"].append({key: saved[key] for key in ("upload_id", "sha256", "version")})
+
     for item in external:
         label = f'{item["sheet"]}!{item["cell"]}'
         resolution = item["resolution"]
@@ -57,6 +102,8 @@ def build_review(request, data):
             blockers.append(f"Resolve the external reference at {label}.")
         elif resolution["kind"] == "supplement":
             source = uploads.get(resolution["upload_id"])
+            if data.workflow is not None and resolution["upload_id"] not in data.workflow.supplements:
+                blockers.append(f"Connect the supplementary workbook mapped to {label}.")
             if (not source or not source["is_latest"] or not store.path(source).is_file()
                     or workbook_hash(store.path(source)) != resolution["sha256"]):
                 blockers.append(f"Map {label} to the current supplementary upload.")
@@ -72,13 +119,36 @@ def build_review(request, data):
         blockers.append("One or more price destinations changed. Review the template mapping again.")
 
     catalog_rates = []
+    if data.ai is not None:
+        destinations = {target(field) for field in rates}
+        input_destinations = {f'{field["target_sheet"]}!{field["target_cell"]}' for field in rfq["fields"]}
+        if destinations & input_destinations:
+            blockers.append("A workbook cell cannot receive both an RFQ value and a catalog rate.")
+        if data.ai.resolutions.keys() - (destinations | input_destinations):
+            blockers.append("A resolution refers to a destination no longer present in the mapping.")
+        if not rfq["fields"] and not rates:
+            blockers.append("Map at least one RFQ input or catalog rate before approving.")
+        if not any(field["role"] == "output" for field in draft["fields"]):
+            blockers.append("Save at least one output cell in Template mapping.")
     with registry.connect() as connection:
         create_price_schema(connection)
         for field in rates:
             destination = target(field)
             approval_id = data.prices.get(destination)
             selection = None
-            if approval_id is None:
+            choice = data.ai.resolutions.get(destination) if data.ai else None
+            if choice:
+                try:
+                    resolved = resolve_value(request, choice, field["unit"], rate=True)
+                    catalog_rates.append({
+                        "field": field, "target": destination, "approval_id": None, "resolution": resolved,
+                        "product": {"price": resolved["value"], "unit": resolved["unit"],
+                                    "currency": resolved["currency"], "source": resolved},
+                    })
+                    continue
+                except (ValueError, OSError) as exc:
+                    blockers.append(f"{field['label']} ({destination}): {exc}")
+            elif approval_id is None:
                 blockers.append(f"Choose the approved catalog row for {field['label']} ({destination}).")
             else:
                 row = connection.execute("""
@@ -94,6 +164,8 @@ def build_review(request, data):
                     selection = None
                 if selection:
                     product = selection["product"]
+                    if data.workflow is not None and product["source"]["source_id"] not in data.workflow.catalogs:
+                        blockers.append(f"Choose a price from a connected catalog for {destination}.")
                     current = connection.execute("""
                         SELECT s.sha256 FROM products p JOIN data_sources s USING (source_id)
                         WHERE p.record_id = ?
@@ -112,6 +184,15 @@ def build_review(request, data):
         "external": external, "outputs": [field for field in draft["fields"] if field["role"] == "output"],
         "blockers": blockers,
     }
+    if ai_context:
+        snapshot["ai_review"] = ai_context
+    if data.workflow is not None:
+        snapshot["workflow"] = {
+            "catalogs": sorted(set(data.workflow.catalogs)), "supplements": sorted(set(data.workflow.supplements)),
+        }
+        snapshot["connected_sources"] = connected
+    if data.workflow_id:
+        snapshot["workflow_id"] = data.workflow_id
     payload = json.dumps(snapshot, sort_keys=True, ensure_ascii=False)
     return {**snapshot, "fingerprint": sha256(payload.encode()).hexdigest()}
 
@@ -165,6 +246,8 @@ def current_snapshot(request, row):
     snapshot = json.loads(row["snapshot_json"])
     data = RunReview(
         template_id=snapshot["template_id"], rfq_id=snapshot["rfq"]["upload_id"],
+        workflow=snapshot.get("workflow"), workflow_id=snapshot.get("workflow_id"),
+        ai=snapshot.get("ai_review", {}).get("request"),
         prices={rate["target"]: rate["approval_id"] for rate in snapshot["catalog_rates"]
                 if rate["approval_id"] is not None},
     )

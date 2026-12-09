@@ -103,3 +103,60 @@ In **Workspace files**, click **Delete** at the right of a file row and confirm.
 In **RFQ review**, select an XLSX or XLSM file, click **Extract RFQ fields**, and open **Edit RFQ fields**. Edit the field name, value, or unit in place. Fill a missing mapped field or select **Add field** to add another row. **Apply and save RFQ changes** creates a new version of the Excel file and re-extracts it for review. **Download this RFQ version** returns the selected workbook. Use the new version for price and calculation approval.
 
 Formula cells are protected. If the edited RFQ contains formula-derived values, recalculate that RFQ in Excel and save it before relying on refreshed formula outputs. Legacy and binary spreadsheet formats are readable. Upload an XLSX copy when an RFQ in one of those formats needs editing.
+
+## Visual Workflow Builder
+
+The main canvas uses React Flow. Drop a spreadsheet on the canvas or use **Browse Files** with the correct category. Each upload becomes a circular node. The palette groups the same five upload types as **Workspace files** separately from the processing steps. Double-click a node to select its file version, view sheet names, or open the existing workbook or catalog mapping controls. Drag a handle to connect compatible nodes. The right palette can add processing nodes, and **Arrange nodes** lays them out in execution order.
+
+**Validate workflow** checks types, connections, and current file selections. **Finalize Workflow** saves the graph and its validated plan to the **Workflow library**. **Run workflow** opens the RFQ and approval review. Workflow status and completed downloads appear in **Run & monitor**. Workbook calculation still requires explicit approval, verified inputs, and LibreOffice.
+
+A single graph can use one RFQ, one costing template, optional process instructions, multiple indexed catalogs, and multiple supplementary files. Connect process instructions to **Template Analyzer** and select that same uploaded version in **Template mapping**. A dropped catalog must be indexed through **Catalogs** before it can supply a price. Connect each indexed catalog to **Catalog Lookup**. Supplementary file links must also be mapped to their worksheet and cell in the template dependencies. The analyzer uses the saved structured RFQ mapping. Node notes are saved with the graph.
+
+### Two-RFQ demo
+
+1. Upload `DEMO_RFQ-002_Conveyor_and_Motor.xlsx` and `DEMO_RFQ-003_Conveyor_and_Motor.xlsx`. Use the bundled conveyor template.
+2. Expand **Template mapping and dependency setup**. Select **Load RFQ 002–003 demo mapping**, review the six input and three output cells, and save. Under dependencies, save the previously approved dimensionless demo value `2.5151312086203665` for `Calculation sheet!E39`.
+3. Double-click **RFQ** and select RFQ 002. Finalize the graph, run the workflow, review and approve the inputs, then run LibreOffice. The demo retains the workbook's stored rates.
+4. Return to the canvas, select RFQ 003 on the same node, and repeat. **Compare completed runs** shows the changed inputs and outputs and includes downloads for both runs.
+
+The local app serves the built frontend assets directly. After editing the React source, rebuild with:
+
+```sh
+npm ci --prefix web/frontend
+npm run build --prefix web/frontend
+```
+
+### Collapse sections
+
+Use the chevron at the right of a section heading to collapse it to one line or expand it again. Supporting workspace panels start collapsed. Sidebar links open their target panel, and starting a workflow opens RFQ review so the approval controls are visible. You can collapse the builder canvas, uploads, node palette, workflow actions, and run monitor separately.
+
+## Phase 2 · Analyze an RFQ with Codex
+
+Restart the local browser app after setup. Codex uses the local CLI sign-in. The app checks for `codex` on PATH and on Linux also checks the installed VS Code Codex extension. Set `EXCEL_CODEX_BIN` to a specific executable if needed. Searchable PDF extraction requires `pdftotext` (Poppler).
+
+1. Upload an RFQ under **Workspace files** and expand **AI RFQ analysis**. Select it and click **Extract with Codex**. You can do this before uploading any costing workbook.
+2. Upload a costing workbook. Choose a quote item and template in the AI panel, then select **Propose workbook mapping**. The panel shows proposed destinations, exact conversions, and requirements without a mapping.
+3. On a finalized workflow, **Run with Codex** opens the same AI panel and uses the graph's RFQ and template selections. If the extraction returns one item, it also proposes its workbook mapping. For multiple items, choose which one to map.
+4. The existing **Run workflow** option still uses the structured Excel path.
+
+The Codex calls receive RFQ excerpts or workbook labels and candidate addresses. The local app checks citations and saves both proposals. Review and approval of these drafts in a costing run are handled in P2-04.
+
+### Approve an AI costing run
+
+1. Finalize a workflow with the RFQ and costing template, then click **Run with Codex**. If the RFQ contains several quote items, choose one before proposing a mapping. You can also start from **AI RFQ analysis** with files from the workspace.
+2. In **Template mapping**, save the workbook's output cells and any rate cells that need a catalog or manually supplied price. In the AI draft, use **Edit destination** to correct a proposed cell or **Map to a workbook cell** to map an unmatched requirement. Give the worksheet, destination, and workbook label and unit evidence. Save the edits before reviewing values.
+3. Click **Review costing inputs**. The first unresolved value opens in a full-screen prompt. Choose a cited RFQ value, enter a named **Single Value**, or upload one or more supplementary `.xlsx` or `.xlsm` workbooks. For a supplementary value, select the workbook and exact numeric cell and confirm its unit. Search by row label or cell address within the first 500 rows and 30 columns of each sheet.
+4. For a missing rate, pick an exact price row from the connected indexed catalogs, use a cited supplementary price, or enter the price and currency. Approve the resulting values and acknowledge any remaining unmapped requirements.
+5. Click **Approve AI costing inputs**, then **Run LibreOffice calculation**. Download the workbook or the audit ZIP. The ZIP records the reviewed destinations, converted values, citations, manual entries, and supplementary file versions.
+
+Supplementary workbook and Single Value nodes added during review belong to that run. You can see them on the canvas and in **Run & monitor**. Approval saves their evidence in the run record. The reusable workflow retains its finalized base graph.
+
+### If Codex returns an invalid RFQ proposal
+
+The workspace retries once with details from the validator. If the retry fails, the error identifies the analysis stage and affected schema fields. Word RFQs supply selectable document text and table rows. For requirements shown only in an embedded drawing or image, include the relevant text in the RFQ or provide a searchable document with those specifications.
+
+### Sign in to Codex from the workspace
+
+On the computer running the workspace, open **AI RFQ analysis** and click **Sign in with ChatGPT**. Codex opens its official sign-in page in your browser. Complete sign-in there and return to the costing workspace. The panel updates automatically and you can start **Run with Codex** once signed in. Codex manages its saved session. The costing workspace displays sign-in status and has no password field.
+
+If Codex proposes a destination unit the workbook cannot verify, confirm the actual workbook unit in the same review dialog. You can confirm the unit and enter or select the source value together. The approved run records the confirmation separately from the source unit.

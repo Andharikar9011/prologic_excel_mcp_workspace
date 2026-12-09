@@ -15,17 +15,24 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from product_retrieval.registry import ROOT, SourceRegistry
+from rfq_analysis.codex_provider import CodexProvider
+from rfq_analysis.evidence import ANALYSIS_FORMATS
 
+from .ai_review import supplementary_candidates
 from .calculation import calculation_status, start_calculation
 from .catalogs import catalog_files, catalog_preview, catalog_refresh, catalog_register, catalog_search
+from .codex_analysis import analyze_with_codex, map_with_codex
+from .codex_login import CodexLogin, codex_login
 from .dependencies import load_dependencies, save_dependency
 from .exports import download_run, run_history
+from .graphs import list_graphs, load_graph, save_graph, validate_graph
 from .mappings import mapping_draft, save_mapping_draft
 from .prices import load_price_approvals, save_price_approval
 from .rfq import extract_rfq
+from .rfq_analysis import get_evidence, get_extraction, get_mapping, list_extractions, save_extraction, save_mapping
 from .rfq_edits import download_rfq, save_rfq_edits
 from .runs import approve_run, preview_run, run_status
-from .uploads import MAX_BYTES, UploadConflict, UploadStore, upload_filename
+from .uploads import FORMATS, MAX_BYTES, UploadConflict, UploadStore, upload_filename
 
 STATIC = Path(__file__).with_name("static")
 
@@ -53,8 +60,12 @@ def workspace(request: Request) -> JSONResponse:
             if template else {"filename": "slat_conveyor_source.xlsm", "origin": "Bundled sample"}
         ),
         "uploads": uploads,
+        "workflow_upload_formats": {
+            kind: sorted(suffixes & ANALYSIS_FORMATS if kind == "rfq" else suffixes)
+            for kind, suffixes in FORMATS.items()
+        },
         "catalogs": [
-            {key: source[key] for key in ("source_id", "name", "file_name", "status", "indexed_at")}
+            {key: source[key] for key in ("source_id", "name", "file_name", "status", "indexed_at", "sha256")}
             for source in registry.list()
         ],
     })
@@ -128,6 +139,20 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/runs/{run_id:int}", run_status),
         Route("/api/runs/{run_id:int}/calculate", start_calculation, methods=["POST"]),
         Route("/api/runs/{run_id:int}/calculate", calculation_status),
+        Route("/api/workflows/validate", validate_graph, methods=["POST"]),
+        Route("/api/workflows", save_graph, methods=["POST"]),
+        Route("/api/workflows", list_graphs),
+        Route("/api/workflows/{workflow_id}", load_graph),
+        Route("/api/analysis/rfqs/{rfq_id}/evidence", get_evidence),
+        Route("/api/analysis/rfqs/{rfq_id}/extractions", list_extractions),
+        Route("/api/analysis/rfqs/{rfq_id}/extractions", save_extraction, methods=["POST"]),
+        Route("/api/analysis/extractions/{extraction_id:int}", get_extraction),
+        Route("/api/analysis/extractions/{extraction_id:int}/mappings", save_mapping, methods=["POST"]),
+        Route("/api/analysis/mappings/{proposal_id:int}", get_mapping),
+        Route("/api/codex/login", codex_login, methods=["GET", "POST"]),
+        Route("/api/analysis/rfqs/{rfq_id}/codex", analyze_with_codex, methods=["POST"]),
+        Route("/api/analysis/extractions/{extraction_id:int}/codex-mapping", map_with_codex, methods=["POST"]),
+        Route("/api/analysis/supplements/{upload_id}/values", supplementary_candidates),
         Mount("/static", StaticFiles(directory=STATIC), name="static"),
     ], middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])])
     app.state.registry = registry or SourceRegistry(
@@ -135,6 +160,8 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Path(os.environ.get("EXCEL_CATALOG_DIR", ROOT / "data" / "sources")),
     )
     app.state.uploads = UploadStore(app.state.registry)
+    app.state.analysis_provider = CodexProvider()
+    app.state.codex_login = CodexLogin()
     return app
 
 

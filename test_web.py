@@ -350,6 +350,11 @@ def test_run_review_binds_versions_and_rejects_stale_approval(tmp_path, monkeypa
             reviewed = (await client.post(preview, json=context)).json()
             assert reviewed["blockers"] == []
             assert reviewed["catalog_rates"][0]["product"]["price"] == "1250"
+            out_of_scope = await client.post(preview, json={**context, "workflow": {"catalogs": [], "supplements": []}})
+            assert any("connected catalog" in blocker for blocker in out_of_scope.json()["blockers"])
+            connected = await client.post(preview, json={**context, "workflow": {"catalogs": ["demo-a"]}})
+            assert connected.json()["blockers"] == []
+            assert connected.json()["connected_sources"]["catalogs"][0]["sha256"] == found["source"]["sha256"]
             assert (await client.post("/api/mappings/dependencies", json={**dependency, "value": "2.5"})).status_code == 200
             stale = await client.post(approve, json={**context, "fingerprint": reviewed["fingerprint"]})
             assert stale.status_code == 400, stale.text

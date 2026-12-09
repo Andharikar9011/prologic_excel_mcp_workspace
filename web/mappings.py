@@ -86,7 +86,27 @@ def get_mapping_draft(request: Request, template_id: str) -> dict:
 
 def mapping_draft(request: Request) -> JSONResponse:
     try:
-        return JSONResponse(get_mapping_draft(request, request.query_params.get("template_id", "sample")))
+        template_id = request.query_params.get("template_id", "sample")
+        result = get_mapping_draft(request, template_id)
+        if request.query_params.get("preset") == "conveyor-demo":
+            if result["template_sha256"] != workbook_hash(SAMPLE):
+                raise ValueError("The demo mapping requires the supplied conveyor template.")
+            summary, calc = "Slat Conveyor_Costing_Summary", "Calculation sheet"
+            result["fields"] = [
+                MappingField(label=label, sheet=sheet, cell=cell, role=role, unit=unit).model_dump()
+                for label, sheet, cell, role, unit in [
+                    ("Slat length", summary, "H13", "input", "mm"),
+                    ("Conveyor length", summary, "H17", "input", "m"),
+                    ("Unit component mass", calc, "E7", "input", "kg"),
+                    ("Number of stations", calc, "E9", "input", "each"),
+                    ("Conveyor speed", calc, "E33", "input", "m/min"),
+                    ("Sprocket diameter", calc, "E35", "input", "mm"),
+                    ("Total mass", calc, "E57", "output", "kg"),
+                    ("Motor power", calc, "E74", "output", "kW"),
+                    ("Conveyor cost", summary, "L23", "output", ""),
+                ]
+            ]
+        return JSONResponse(result)
     except (OSError, ValueError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 

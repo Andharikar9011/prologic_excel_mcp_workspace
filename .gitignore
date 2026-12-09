@@ -11,3 +11,8 @@ data/*.db-*
 
 data/workspace_uploads/
 data/sources/.workspace-uploads/
+
+web/frontend/node_modules/
+
+web/frontend/test-results/
+web/frontend/playwright-report/

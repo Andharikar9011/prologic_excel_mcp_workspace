@@ -43,6 +43,11 @@ def run_history(request):
             "mapping_version": snapshot["mapping_version"],
             "result": json.loads(row["result_json"]) if row["result_json"] else None,
             "outputs": snapshot.get("outputs", []),
+            "inputs": [
+                {"label": field["label"], "sheet": field["target_sheet"], "cell": field["target_cell"],
+                 "value": field["candidates"][0]["value"], "unit": field["candidates"][0]["unit"]}
+                for field in snapshot.get("fields", []) if field.get("candidates")
+            ],
         })
     return JSONResponse({"runs": results, "offset": offset, "has_more": len(rows) > 25 and offset < 10000})
 

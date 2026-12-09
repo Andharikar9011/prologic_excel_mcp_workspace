@@ -6,6 +6,53 @@ const element = (tag, text, className) => {
   return node;
 };
 
+const workspacePanels = new Map();
+
+function installWorkspacePanels() {
+  const panels = document.querySelectorAll(
+    'section.panel:not(#workflow), #price-review, #calculate-section',
+  );
+  panels.forEach((panel, index) => {
+    const heading = panel.querySelector(":scope > h2, :scope > h3");
+    if (!heading) return;
+    const content = element("div", undefined, "section-content");
+    content.id = `workspace-panel-${index}`;
+    const header = element("div", undefined, "section-header");
+    const toggle = element("button", undefined, "section-toggle secondary");
+    toggle.type = "button";
+    toggle.setAttribute("aria-controls", content.id);
+    const setOpen = (open) => {
+      content.hidden = !open;
+      panel.classList.toggle("section-collapsed", !open);
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.setAttribute("aria-label", `${open ? "Collapse" : "Expand"} ${heading.textContent}`);
+      toggle.title = toggle.getAttribute("aria-label");
+    };
+    const contents = [...panel.childNodes].filter((item) => item !== heading);
+    header.append(heading, toggle);
+    content.append(...contents);
+    panel.replaceChildren(header, content);
+    workspacePanels.set(panel, setOpen);
+    setOpen(["price-review", "calculate-section"].includes(panel.id));
+    toggle.addEventListener("click", () => setOpen(content.hidden));
+  });
+}
+
+function openWorkspaceSection(target) {
+  let panel = typeof target === "string" ? byId(target) : target;
+  for (; panel; panel = panel.parentElement) {
+    workspacePanels.get(panel)?.(true);
+    if (panel.tagName === "DETAILS") panel.open = true;
+  }
+}
+
+document.addEventListener("click", (event) => {
+  const anchor = event.target.closest?.('a[href^="#"]');
+  const id = anchor?.getAttribute("href").slice(1);
+  if (id) openWorkspaceSection(id);
+});
+window.addEventListener("hashchange", () => openWorkspaceSection(location.hash.slice(1)));
+
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json();
@@ -44,6 +91,8 @@ async function loadWorkspace() {
     updateOptions(byId("search-source"), "All catalogs", data.catalogs.map((source) => ({
       key: source.source_id, label: source.name,
     })));
+    window.costingWorkspace = data;
+    window.dispatchEvent(new CustomEvent("costing:workspace", { detail: data }));
     return data;
   } catch (failure) {
     error.textContent = failure.message;
@@ -543,9 +592,13 @@ rfqForm.addEventListener("submit", async (event) => {
   rfqEditor.replaceChildren();
   clearPriceReview();
   await submit(rfqForm, rfqStatus, "Reading RFQ workbook…", async () => {
-    const report = await postJson("/api/rfq/extract", { template_id: templateId, rfq_id: rfqId });
+    const report = await postJson("/api/rfq/extract", { template_id: templateId, rfq_id: rfqId }).catch((failure) => {
+      if (graphExecution) workflowEvent("error", failure.message);
+      throw failure;
+    });
     if (templateId !== (mappingTemplate.value || "sample") || rfqId !== byId("rfq-file").value) return;
     renderRfq(report);
+    if (graphExecution) workflowEvent("approval", "RFQ extracted. Review field values and any catalog prices below.");
     renderRfqEditor(report, templateId);
     openPriceReview(report, templateId);
     const flagged = report.fields.filter((field) => field.status !== "ready_for_review").length;
@@ -606,6 +659,7 @@ function openPriceReview(report, templateId) {
     .map((item) => item.value));
   byId("price-query").value = models.size === 1 ? [...models][0] : "";
   pricePanel.hidden = false;
+  openWorkspaceSection("price-review");
   showPriceApprovals(context).catch((failure) => {
     if (priceContext === context) priceStatus.textContent = failure.message;
   });
@@ -667,9 +721,12 @@ byId("price-find").addEventListener("submit", async (event) => {
   if (!context) return;
   priceCandidates.replaceChildren();
   await submit(event.currentTarget, priceStatus, "Finding catalog prices…", async () => {
-    const results = await api(`/api/catalogs/search?${new URLSearchParams({ query })}`);
-    if (priceContext !== context) return;
+    const scope = workflowRevision;
+    if (graphExecution) workflowEvent("lookup", "Searching the connected catalogs.");
+    const results = await workflowPriceSearch(query);
+    if (priceContext !== context || scope !== workflowRevision) return;
     if (results.results.length) renderPriceCandidates(results.results, query, context);
+    if (graphExecution) workflowEvent("approval", "Review the catalog results below.");
     priceStatus.textContent = results.results.length
       ? "Choose the exact source row to approve. Rows need a price, currency, and unit."
       : "No catalog prices matched.";
@@ -712,7 +769,8 @@ function renderRunReview(review, payload, approvals) {
   for (const rate of review.catalog_rates) {
     const select = element("select");
     select.add(new Option("Choose an approved source row", ""));
-    for (const approval of approvals.filter((item) => item.mapping_version === review.mapping_version)) {
+    for (const approval of approvals.filter((item) => item.mapping_version === review.mapping_version
+      && (!payload.workflow || payload.workflow.catalogs.includes(item.product.source.source_id)))) {
       const product = approval.product;
       select.add(new Option(`${priceLabel(product)} · ${priceCitation(product)}`, approval.approval_id));
     }
@@ -741,6 +799,7 @@ function renderRunReview(review, payload, approvals) {
     await submit(form, runStatus, "Saving calculation approval…", async () => {
       const result = await postJson("/api/runs/approve", { ...payload, fingerprint: review.fingerprint });
       runStatus.textContent = `Run ${result.run_id} approved and ready for calculation.`;
+      if (graphExecution) workflowEvent("engine", "Approved. Run the LibreOffice calculation below.", {runId: result.run_id});
       showCalculationAction(result.run_id);
       loadRunHistory(0);
     });
@@ -750,6 +809,7 @@ function renderRunReview(review, payload, approvals) {
 
 async function loadRunReview(payload) {
   const context = priceContext;
+  const scope = workflowRevision;
   runDetails.replaceChildren();
   runStatus.classList.remove("error");
   runStatus.textContent = "Checking inputs and source versions…";
@@ -759,8 +819,9 @@ async function loadRunReview(payload) {
       postJson("/api/runs/review", payload),
       api(`/api/rfq/prices?${query}`),
     ]);
-    if (priceContext !== context) return;
+    if (priceContext !== context || scope !== workflowRevision) return;
     renderRunReview(review, payload, approvals);
+    if (graphExecution) workflowEvent("approval", review.blockers.length ? "Resolve the decisions listed in the review." : "Calculation inputs are ready for approval.");
     runStatus.textContent = review.blockers.length
       ? `${review.blockers.length} decision(s) needed before approval.`
       : `RFQ v${review.rfq.version} · Mapping v${review.mapping_version} · Ready for approval.`;
@@ -773,10 +834,15 @@ async function loadRunReview(payload) {
 
 byId("run-review").addEventListener("click", () => {
   if (!priceContext) return;
-  loadRunReview({ rfq_id: priceContext.rfq.upload_id, template_id: priceContext.templateId, prices: {} });
+  loadRunReview({
+    rfq_id: priceContext.rfq.upload_id, template_id: priceContext.templateId, prices: {},
+    ...(graphExecution ? { workflow: graphExecution.plan.workflow, workflow_id: graphExecution.workflow_id } : {}),
+  });
 });
 
-function showCalculationAction(runId, container = runDetails) {
+function showCalculationAction(runId, container = runDetails, report = (stage, message) => {
+  if (container === runDetails && graphExecution) workflowEvent(stage, message, {runId});
+}) {
   const panel = element("section", undefined, "subsection");
   const button = element("button", "Run LibreOffice calculation");
   button.type = "button";
@@ -801,6 +867,7 @@ function showCalculationAction(runId, container = runDetails) {
         };
         if (state.status === "completed") {
           status.textContent = `Run ${runId} calculated and validated.`;
+          report("output", "Calculation completed. Your files are ready.");
           panel.append(downloadActions(runId));
           if (container === runDetails) loadRunHistory(0);
           for (const [sheet, cells] of Object.entries(state.result.outputs)) {
@@ -817,11 +884,13 @@ function showCalculationAction(runId, container = runDetails) {
           throw new Error(state.result?.error || "Calculation failed.");
         }
         status.textContent = captions[state.status] || state.status;
+        report("engine", status.textContent);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
     } catch (failure) {
       status.textContent = failure.message;
       status.classList.add("error");
+      report("error", failure.message);
       button.disabled = false;
     }
   });
@@ -881,6 +950,7 @@ async function loadRunHistory(offset) {
     if (request !== historyRequest) return;
     historyOffset = result.offset;
     historyContainer.replaceChildren(...result.runs.map(renderHistoryRun));
+    if (result.offset === 0) renderComparisonChoices(result.runs);
     historyPrevious.hidden = historyOffset === 0;
     historyNext.hidden = !result.has_more;
     historyStatus.textContent = result.runs.length ? "" : "No approved runs yet.";
@@ -900,8 +970,6 @@ byId("history-refresh").addEventListener("click", () => loadRunHistory(historyOf
 historyPrevious.addEventListener("click", () => loadRunHistory(Math.max(0, historyOffset - 25)));
 historyNext.addEventListener("click", () => loadRunHistory(historyOffset + 25));
 
-refreshWorkspace();
-loadRunHistory(0);
 
 function renderRfqEditor(report, templateId) {
   rfqEditor.replaceChildren();
@@ -990,3 +1058,164 @@ function renderRfqEditor(report, templateId) {
     });
   });
 }
+
+let graphExecution = null;
+let workflowRevision = 0;
+
+function workflowEvent(stage, message, extra = {}) {
+  window.dispatchEvent(new CustomEvent("costing:progress", { detail: { stage, message, ...extra } }));
+}
+
+window.addEventListener("costing:execute", ({ detail }) => {
+  if (detail.analyzeWithCodex) return;
+  const { plan } = detail;
+  const template = plan.template_id === "sample" ? "" : plan.template_id;
+  if (![...mappingTemplate.options].some((item) => item.value === template)
+      || ![...byId("rfq-file").options].some((item) => item.value === plan.rfq_id)) {
+    const rfq = window.costingWorkspace?.uploads.find((item) => item.upload_id === plan.rfq_id);
+    workflowEvent("error", rfq && !/\.(?:xlsx|xlsm|xls|xlsb|xltx|xltm|ods)$/i.test(rfq.filename)
+      ? "Choose Run with Codex for Word, text, or PDF RFQs."
+      : "Reconnect your template or RFQ and finalize the graph again.");
+    return;
+  }
+  mappingTemplate.value = template;
+  mappingTemplate.dispatchEvent(new Event("change"));
+  byId("rfq-file").value = plan.rfq_id;
+  byId("rfq-file").dispatchEvent(new Event("change"));
+  graphExecution = detail;
+  workflowRevision++;
+  workflowEvent("analyzer", "Extracting mapped RFQ fields.");
+  openWorkspaceSection("rfq-review");
+  rfqForm.requestSubmit();
+});
+
+for (const picker of [mappingTemplate, byId("rfq-file")]) {
+  picker.addEventListener("change", () => {
+    graphExecution = null;
+    workflowRevision++;
+  });
+}
+window.addEventListener("costing:invalidate", () => {
+  if (!graphExecution) return;
+  graphExecution = null;
+  workflowRevision++;
+  clearPriceReview();
+});
+window.refreshCostingWorkspace = refreshWorkspace;
+
+async function workflowPriceSearch(query) {
+  if (!graphExecution) return api(`/api/catalogs/search?${new URLSearchParams({ query })}`);
+  const catalogs = graphExecution.plan.workflow.catalogs;
+  if (!catalogs.length) throw new Error("Connect an indexed catalog before searching for workflow prices.");
+  const pages = await Promise.all(catalogs.map((source_id) => api(
+    `/api/catalogs/search?${new URLSearchParams({ query, source_id })}`,
+  )));
+  const rank = { exact: 0, fts: 1, fuzzy: 2 };
+  return { results: pages.flatMap((page) => page.results).sort((a, b) =>
+    rank[a.match_type] - rank[b.match_type] || (b.relevance ?? 0) - (a.relevance ?? 0)).slice(0, 50) };
+}
+
+byId("mapping-demo").addEventListener("click", async () => {
+  const selected = mappingTemplate.value;
+  mappingStatus.classList.remove("error");
+  try {
+    const query = new URLSearchParams({ template_id: selected || "sample", preset: "conveyor-demo" });
+    const draft = await api(`/api/mappings/draft?${query}`);
+    if (mappingTemplate.value !== selected) return;
+    mappingFields.value = JSON.stringify(draft.fields, null, 2);
+    mappingFields.disabled = mappingSave.disabled = false;
+    mappingStatus.textContent = "Loaded the six RFQ 002–003 inputs and three outputs. Review and save this draft.";
+  } catch (failure) {
+    mappingStatus.classList.add("error");
+    mappingStatus.textContent = failure.message;
+  }
+});
+
+const compareFirst = byId("compare-first");
+const compareSecond = byId("compare-second");
+let comparisonRuns = [];
+
+function renderComparisonChoices(runs) {
+  comparisonRuns = runs.filter((run) => run.status === "completed");
+  const options = comparisonRuns.map((run) => ({
+    key: String(run.run_id), label: `#${run.run_id} · ${run.rfq.filename} v${run.rfq.version}`,
+  }));
+  updateOptions(compareFirst, "Choose first run", options);
+  updateOptions(compareSecond, "Choose second run", options);
+  if (options.length > 1 && !compareFirst.value && !compareSecond.value) {
+    compareFirst.value = options[1].key;
+    compareSecond.value = options[0].key;
+  }
+  renderComparison();
+}
+
+function comparisonCells(run) {
+  const reported = (run.inputs || []).map((item) => ({ ...item, group: "RFQ input" }));
+  for (const [sheet, cells] of Object.entries(run.result.outputs || {})) {
+    for (const [cell, result] of Object.entries(cells)) {
+      const field = run.outputs.find((item) => item.sheet === sheet && item.cell.toUpperCase() === cell);
+      reported.push({ group: "Output", sheet, cell, value: result.value, label: field?.label || cell,
+        unit: field?.unit || "" });
+    }
+  }
+  return new Map(reported.map((field) => [`${field.group}:${field.sheet}!${field.cell.toUpperCase()}`, field]));
+}
+
+function renderComparison() {
+  const status = byId("compare-status");
+  const output = byId("compare-results");
+  output.replaceChildren();
+  const first = comparisonRuns.find((run) => String(run.run_id) === compareFirst.value);
+  const second = comparisonRuns.find((run) => String(run.run_id) === compareSecond.value);
+  if (!first || !second || first === second) {
+    status.textContent = comparisonRuns.length < 2 ? "Complete two calculations to compare them."
+      : "Choose two different completed runs.";
+    return;
+  }
+  const table = element("table");
+  const heading = table.createTHead().insertRow();
+  for (const title of ["Field", `Run #${first.run_id}`, `Run #${second.run_id}`, "Change"]) {
+    const cell = element("th", title);
+    cell.scope = "col";
+    heading.append(cell);
+  }
+  const left = comparisonCells(first), right = comparisonCells(second);
+  const body = table.createTBody();
+  let changed = 0;
+  const display = (field) => field?.value == null ? "—" : `${field.value} ${field.unit}`.trim();
+  for (const key of new Set([...left.keys(), ...right.keys()])) {
+    const a = left.get(key), b = right.get(key), field = a || b;
+    const row = body.insertRow();
+    row.insertCell().append(element("strong", field.label),
+      element("small", `${field.group} · ${field.sheet}!${field.cell}`));
+    row.insertCell().textContent = display(a);
+    row.insertCell().textContent = display(b);
+    const change = row.insertCell();
+    if (a?.value == null || b?.value == null || a.unit !== b.unit) {
+      change.textContent = "—";
+    } else if (String(a.value) === String(b.value)) {
+      change.textContent = "Same";
+    } else {
+      changed++;
+      row.className = "compare-changed";
+      const delta = Number(b.value) - Number(a.value);
+      change.textContent = Number.isFinite(delta) && String(a.value).trim() && String(b.value).trim()
+        ? new Intl.NumberFormat(undefined, { signDisplay: "exceptZero", maximumFractionDigits: 4 }).format(delta)
+        : "Changed";
+    }
+  }
+  status.textContent = `${changed} changed field(s) across the matched Excel cells.`;
+  output.append(table);
+  for (const run of [first, second]) {
+    output.append(element("h3", `Downloads for run #${run.run_id}`), downloadActions(run.run_id));
+  }
+}
+
+byId("compare-refresh").addEventListener("click", () => loadRunHistory(0));
+compareFirst.addEventListener("change", renderComparison);
+compareSecond.addEventListener("change", renderComparison);
+
+installWorkspacePanels();
+openWorkspaceSection(location.hash.slice(1));
+refreshWorkspace();
+loadRunHistory(0);
