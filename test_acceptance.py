@@ -256,7 +256,7 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
                 return response.json()["upload_id"]
 
             template = await upload("template", "costing.xlsx", template_data)
-            rfq = await upload("rfq", "requirements.txt", b"EMS job\nTrack length: 2.1 m\nNominal load: 450 kg\nPeak load: 700 kg\n")
+            rfq = await upload("rfq", "requirements.txt", b"EMS job\nPitch: 300 mm\nNominal load: 450 kg\nPeak load: 700 kg\nNumber of stations: 7\n")
             await post("/api/mappings/draft", {"template_id": template, "fields": [
                 {"label": "Total", "sheet": "Input", "cell": "C3", "role": "output"},
                 {"label": "Carrier rate", "sheet": "Input", "cell": "C4", "role": "rate", "unit": "each"},
@@ -264,8 +264,11 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
             extraction = await post(f"/api/analysis/rfqs/{rfq}/extractions", {"provider": "test", "items": [
                 {"id": "ems", "name": "EMS", "proposed_family": "EMS",
                  "citations": [{"location": "line 1", "quote": "EMS job"}], "requirements": [
-                     {"id": "length", "label": "Track length", "candidates": [
-                         {"number": "2.1", "unit": "m", "citations": [{"location": "line 2", "quote": "2.1 m"}]},
+                     {"id": "pitch", "label": "Pitch", "candidates": [
+                         {"number": "300", "unit": "mm", "citations": [{"location": "line 2", "quote": "300 mm"}]},
+                     ]},
+                     {"id": "stations", "label": "Number of stations", "candidates": [
+                         {"number": "7", "citations": [{"location": "line 5", "quote": "Number of stations: 7"}]},
                      ]},
                      {"id": "load", "label": "Carrier load", "question": "Which load should be used?", "candidates": [
                              {"number": str(value), "unit": "kg", "citations": [
@@ -276,10 +279,13 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
             ]}, 201)
             proposal = await post(f'/api/analysis/extractions/{extraction["extraction_id"]}/mappings', {
                 "template_id": template, "item_id": "ems", "proposed_family": "EMS", "fields": [
-                    {"requirement_id": "length", "sheet": "Input", "cell": "C1", "label_cell": "A1",
-                     "unit_cell": "B1", "expected_unit": "mm"},
                     {"requirement_id": "load", "sheet": "Input", "cell": "C2", "label_cell": "A2",
                      "unit_cell": "B2", "expected_unit": "g"},
+                ], "derived_fields": [
+                    {"label": "Track length", "sheet": "Input", "cell": "C1", "label_cell": "A1",
+                     "unit_cell": "B1", "expected_unit": "mm", "expression": "([Number of stations] * [Pitch]) + [constant:End allowance]",
+                     "constants": {"End allowance": {"value": "20", "unit": "mm"}},
+                     "operand_units": {"stations": "each"}},
                 ],
             }, 201)
             rate = {"kind": "manual", "name": "Approved carrier price", "value": "125", "unit": "each",
@@ -288,8 +294,17 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
                 "proposal_id": proposal["proposal_id"], "resolutions": {"Input!C4": rate},
             }}
             pending = await post("/api/runs/review", context)
-            assert pending["fields"][0]["candidates"][0]["value"] == "2100"
-            assert pending["fields"][1]["requires_destination_unit"]
+            by_cell = {field["target_cell"]: field for field in pending["fields"]}
+            calculated = by_cell["C1"]["candidates"][0]
+            assert calculated["value"] == "2120"
+            assert calculated["kind"] == "formula"
+            assert calculated["constants"] == [
+                {"name": "End allowance", "value": "20", "unit": "mm", "source": "operator"},
+            ]
+            assert calculated["operands"][0]["cited_unit"] == ""
+            assert calculated["operands"][0]["unit"] == "each"
+            assert pending["ai_review"]["unmapped_requirements"] == []
+            assert by_cell["C2"]["requires_destination_unit"]
             assert pending["blockers"] == [
                 "Carrier load (Input!C2): Confirm the workbook destination unit in the review dialog.",
             ]
@@ -305,8 +320,8 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
             assert (await post("/api/runs/review", context))["blockers"] == pending["blockers"]
             context["ai"]["destination_units"] = {"Input!C2": "kg"}
             rfq_choice = {"kind": "rfq", "candidate": 1}
-            for choice, extras, expected in ((cited, [supplement, other], 2600), (manual, [], 2850),
-                                             (rfq_choice, [], 2800)):
+            for choice, extras, expected in ((cited, [supplement, other], 2620), (manual, [], 2870),
+                                             (rfq_choice, [], 2820)):
                 context["ai"].update(resolutions={"Input!C2": choice, "Input!C4": rate},
                                      supplementary_uploads=extras)
                 preview = await post("/api/runs/review", context)
@@ -324,8 +339,10 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
                     workbook = bundle.read(f'costing-run-{run["run_id"]}.xlsx')
                 approved = audit["approved_inputs"]
                 assert {source["upload_id"] for source in approved["ai_review"]["supplementary_sources"]} == set(extras)
-                assert approved["fields"][1]["confirmed_destination_unit"] == "kg"
-                source = approved["fields"][1]["candidates"][0]
+                approved_cells = {field["target_cell"]: field for field in approved["fields"]}
+                assert approved_cells["C1"]["candidates"][0] == calculated
+                assert approved_cells["C2"]["confirmed_destination_unit"] == "kg"
+                source = approved_cells["C2"]["candidates"][0]
                 assert source["kind"] == choice["kind"]
                 if extras:
                     assert (source["filename"], source["sheet"], source["cell"]) == ("load.xlsx", "Sheet", "B1")
@@ -340,10 +357,149 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
                 try:
                     assert values["Input"]["C3"].value == expected
                     assert values["Input"]["C4"].value == 125
+                    assert formulas["Input"]["C1"].value == 2120
                     assert formulas["Input"]["C3"].value == "=SUM(C1:C2)"
                 finally:
                     values.close()
                     formulas.close()
             assert app.state.uploads.path(app.state.uploads.get(template, "template")).read_bytes() == template_data
+
+    asyncio.run(exercise())
+
+
+def test_rfq_job_calculates_selected_products_and_retries_one(tmp_path, monkeypatch):
+    from test_rfq_analysis import workbook_bytes
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(workbook_engine, "SESSION_DIR", sessions)
+    app = create_app(SourceRegistry(tmp_path / "catalog.db", tmp_path / "sources"))
+    recalculate = workbook_engine.recalculate
+    calls = []
+
+    def fail_second_once(session_id):
+        calls.append(session_id)
+        if len(calls) == 2:
+            return {"success": False, "error": "Synthetic temporary calculation failure"}
+        return recalculate(session_id)
+
+    monkeypatch.setattr(workbook_engine, "recalculate", fail_second_once)
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            async def post(path, payload, status=200):
+                response = await client.post(path, json=payload)
+                assert response.status_code == status, response.text
+                return response.json()
+
+            async def upload(kind, name, contents):
+                reply = await client.post("/api/uploads", params={"kind": kind, "filename": name}, content=contents,
+                                          headers={"Content-Type": "application/octet-stream"})
+                assert reply.status_code == 201, reply.text
+                return reply.json()["upload_id"]
+
+            rfq = await upload("rfq", "products.txt", b"Slat conveyor 2 m\nEMS 3 m\nTransfer car\n")
+            products = [
+                {"id": item, "name": name, "citations": [{"location": f"line {line}", "quote": name}],
+                 "requirements": [{"id": item + "-length", "label": "Track length", "candidates": [
+                     {"number": str(length), "unit": "m", "citations": [
+                         {"location": f"line {line}", "quote": f"{length} m"},
+                     ]},
+                 ]}] if length else []}
+                for line, (item, name, length) in enumerate(
+                    (("slat", "Slat conveyor", 2), ("ems", "EMS", 3), ("transfer", "Transfer car", 0)), 1)
+            ]
+            extraction = await post(f"/api/analysis/rfqs/{rfq}/extractions",
+                                    {"provider": "test", "items": products}, 201)
+            job = await post("/api/rfq-jobs", {"extraction_id": extraction["extraction_id"]}, 201)
+            path = f'/api/rfq-jobs/{job["job_id"]}'
+            selected = []
+            drafts = []
+            different_rfq = await upload("rfq", "previous.txt", b"An earlier job")
+            for item, unit in (("slat", "mm"), ("ems", "m")):
+                template_id = await upload("template", f"{item}.xlsx", workbook_bytes(unit))
+                await post("/api/mappings/draft", {"template_id": template_id, "fields": [
+                    {"label": "Total", "sheet": "Input", "cell": "C3", "role": "output"},
+                ]}, 201)
+                refs = {"rfq": different_rfq if item == "slat" else "", "template": template_id}
+                workflow_path = "/api/workflows" if item == "slat" else "/api/workflows?reusable=1"
+                workflow = await post(workflow_path, {
+                    "name": item, "nodes": [{"id": kind, "kind": kind, "x": 0, "y": 0, "ref": refs.get(kind, "")}
+                        for kind in ("rfq", "template", "analyzer", "approval", "engine", "output")],
+                    "edges": [{"source": left, "target": right} for left, right in (
+                        ("rfq", "analyzer"), ("template", "analyzer"), ("analyzer", "approval"),
+                        ("approval", "engine"), ("engine", "output"),
+                    )],
+                }, 201)
+                job = await post(f"{path}/items/{item}/assignment", {
+                    "workflow_id": workflow["workflow_id"], "revision": job["revision"],
+                })
+                proposal = await post(f'/api/analysis/extractions/{extraction["extraction_id"]}/mappings', {
+                    "template_id": template_id, "item_id": item, "proposed_family": item, "fields": [
+                        {"requirement_id": item + "-length", "sheet": "Input", "cell": "C1",
+                         "label_cell": "A1", "unit_cell": "B1", "expected_unit": unit},
+                    ],
+                }, 201)
+                drafts.append({
+                    "template_id": template_id, "item_id": item, "proposed_family": item,
+                    "fields": [
+                        {"requirement_id": item + "-length", "sheet": "Input", "cell": "C1",
+                         "label_cell": "A1", "unit_cell": "B1", "expected_unit": unit},
+                    ],
+                    "derived_fields": [{
+                        "label": "Shared length", "sheet": "Input", "cell": "C4",
+                        "label_cell": "A1", "unit_cell": "B1", "expected_unit": unit,
+                        "source_item_id": "slat", "expression": "square(sqrt(4)) * [Track length]",
+                    }],
+                })
+                review = {"item_id": item, "ai": {"proposal_id": proposal["proposal_id"]}}
+                preview = await post(path + "/review", review)
+                assert not preview["blockers"]
+                selected.append({**review, "fingerprint": preview["fingerprint"]})
+
+            endpoint = f'/api/analysis/extractions/{extraction["extraction_id"]}/mapping-batch'
+            invalid = {**drafts[1], "derived_fields": [{**drafts[1]["derived_fields"][0], "cell": "C3"}]}
+            await post(endpoint, {"mappings": [drafts[0], invalid]}, 400)
+            mapped = await post(endpoint, {"mappings": drafts}, 201)
+            assert [draft["version"] for draft in mapped["mappings"]] == [2, 2]
+            for entry, draft in zip(selected, mapped["mappings"]):
+                entry["ai"]["proposal_id"] = draft["proposal_id"]
+                preview = await post(path + "/review", {"item_id": entry["item_id"], "ai": entry["ai"]})
+                assert not preview["blockers"]
+                entry["fingerprint"] = preview["fingerprint"]
+            await post(path + "/calculate", {"products": [selected[0], {**selected[1], "fingerprint": "0" * 64}]}, 400)
+            assert not calls
+            assert [item["status"] for item in (await client.get(path)).json()["items"]] == [
+                "needs_review", "needs_review", "needs_workflow",
+            ]
+            batch = await post(path + "/calculate", {"products": selected}, 202)
+            assert [product["status"] for product in batch["products"]] == ["queued", "queued"]
+            await post(path + "/calculate", {"products": selected}, 202)
+            assert len(calls) == 2
+            assert [item["status"] for item in (await client.get(path)).json()["items"]] == [
+                "completed", "failed", "needs_workflow",
+            ]
+            partial = await client.get(path + "/download")
+            assert partial.status_code == 200
+            with ZipFile(BytesIO(partial.content)) as archive:
+                summary = json.loads(archive.read("rfq-job-summary.json"))
+                assert summary["status"] == "partially_costed"
+                assert [i["id"] for i in summary["products"] if "workbook" in i] == ["slat"]
+
+            await post(path + "/items/ems/retry", {}, 202)
+            assert len(calls) == 3
+            exported = await client.get(path + "/download")
+            assert exported.status_code == 200
+            with ZipFile(BytesIO(exported.content)) as archive:
+                summary = json.loads(archive.read("rfq-job-summary.json"))
+                assert [item["status"] for item in summary["products"]] == ["completed", "completed", "needs_workflow"]
+                for item, expected in zip(summary["products"][:2], (2000, 3)):
+                    audit = json.loads(archive.read(item["audit"]))
+                    assert audit["approved_inputs"]["job_product"] == {"job_id": job["job_id"], "item_id": item["id"]}
+                    with BytesIO(archive.read(item["workbook"])) as data:
+                        book = load_workbook(data, data_only=True)
+                        assert book["Input"]["C3"].value == expected
+                        assert book["Input"]["C4"].value == (8000 if item["id"] == "slat" else 8)
+                        book.close()
 
     asyncio.run(exercise())

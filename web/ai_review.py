@@ -14,8 +14,10 @@ from pydantic import Field
 from product_retrieval.registry import workbook_hash
 from product_retrieval.indexer import normalized
 from product_retrieval.spreadsheets import open_spreadsheet
-from rfq_analysis.contracts import Extraction, Number, Record, RecordId, exact_conversion
+from rfq_analysis.contracts import Extraction, FormulaConstant, Number, Record, RecordId, exact_conversion
+from rfq_analysis.formulas import formula_source
 
+from .dependencies import DependencyChoice
 from .mappings import template
 from .rfq_analysis import create_schema, get_cell, rfq_source
 
@@ -51,6 +53,7 @@ class AiReview(Record):
     destination_units: dict[str, Annotated[str, Field(min_length=1, max_length=80)]] = Field(
         default_factory=dict, max_length=250,
     )
+    external_resolutions: dict[str, DependencyChoice] | None = Field(default=None, max_length=100)
     acknowledge_unmapped: bool = False
     supplementary_uploads: list[RecordId] = Field(default_factory=list, max_length=25)
 
@@ -136,15 +139,17 @@ def build_ai_fields(request, data, draft, blockers):
     row, rfq, item, mapping = saved_draft(request, data, draft)
     requirements = {value.id: value for value in item.requirements}
     planned = {(field["sheet"], field["cell"].upper()): field for field in mapping["fields"]}
+    derived = {(field["sheet"], field["cell"].upper()): field for field in mapping.get("derived_fields", [])}
     required = {(field["sheet"], field["cell"].upper()): field for field in draft["fields"]
                 if field["role"] == "input" or (field["role"] == "rate" and field["rfq_field"])}
     mapped_ids = {field["requirement_id"] for field in planned.values()}
+    mapped_ids.update(operand["requirement_id"] for field in derived.values() for operand in field["operands"])
     unmatched = [req for key, req in requirements.items() if key not in mapped_ids]
     unmapped = [req.label for req in unmatched]
     if unmapped and not data.ai.acknowledge_unmapped:
         blockers.append("Review and acknowledge the unmapped RFQ requirements.")
     fields = []
-    destinations = dict.fromkeys([*required, *planned])
+    destinations = dict.fromkeys([*required, *planned, *derived])
     if data.ai.destination_units.keys() - {f"{sheet}!{cell}" for sheet, cell in destinations}:
         blockers.append("A destination unit confirmation refers to a cell no longer in the input mapping.")
     path, _ = template(request, data.template_id)
@@ -154,15 +159,22 @@ def build_ai_fields(request, data, draft, blockers):
                       "proposed_destinations": mapping["fields"], "quote_item_citations": [
                           citation.model_dump() for citation in item.citations
                       ]}
+    if data.ai.external_resolutions is None:
+        import_context["request"].pop("external_resolutions", None)
+    if data.job_product:
+        import_context["item_id"] = item.id
+    if derived:
+        import_context["derived_destinations"] = list(derived.values())
     import_context["unmapped_evidence"] = [requirement.model_dump(mode="json") for requirement in unmatched]
     outputs = {(field["sheet"], field["cell"].upper()) for field in draft["fields"] if field["role"] == "output"}
     with closing(load_workbook(path, data_only=False, keep_links=False)) as book:
         for sheet, cell in destinations:
-            mapped = planned.get((sheet, cell))
+            formula = derived.get((sheet, cell))
+            mapped = planned.get((sheet, cell)) or formula
             configured = required.get((sheet, cell))
             key = f"{sheet}!{cell}"
-            req = requirements[mapped["requirement_id"]] if mapped else None
-            label = req.label if req else configured["label"]
+            req = requirements[mapped["requirement_id"]] if mapped and not formula else None
+            label = formula["label"] if formula else req.label if req else configured["label"]
             confirmed_unit = data.ai.destination_units.get(key, "").strip()
             proposed_unit = configured["unit"] if configured else mapped["expected_unit"]
             unit = confirmed_unit or proposed_unit
@@ -182,7 +194,21 @@ def build_ai_fields(request, data, draft, blockers):
                 if requires_unit:
                     raise ValueError("Confirm the workbook destination unit in the review dialog.")
                 choice = data.ai.resolutions.get(key)
-                if isinstance(choice, RfqChoice):
+                if formula:
+                    if choice:
+                        raise ValueError("Edit the formula mapping to change this input.")
+                    constants = {name: FormulaConstant.model_validate(value)
+                                 for name, value in formula.get("constants", {}).items()}
+                    source_requirements = requirements
+                    if formula.get("source_item_id") and formula["source_item_id"] != item.id:
+                        extraction = Extraction.model_validate_json(row["extraction"])
+                        source_item = next(quote for quote in extraction.items if quote.id == formula["source_item_id"])
+                        source_requirements = {req.id: req for req in source_item.requirements}
+                    source = formula_source(
+                        formula["expression"], formula["choices"], source_requirements, unit,
+                        formula.get("operand_units"), constants,
+                    )
+                elif isinstance(choice, RfqChoice):
                     if not req or choice.candidate >= len(req.candidates):
                         raise ValueError("Choose a cited candidate for this requirement.")
                     source = source_candidate(req.candidates[choice.candidate], unit)
@@ -196,7 +222,7 @@ def build_ai_fields(request, data, draft, blockers):
                 error = str(exc)
             if error:
                 blockers.append(f"{label} ({key}): {error}")
-            fields.append({"label": label, "target_sheet": sheet, "target_cell": cell, "expected_unit": unit,
+            fields.append({**({"formula": True} if formula else {}), "label": label, "target_sheet": sheet, "target_cell": cell, "expected_unit": unit,
                            "status": "ready_for_review" if source else "needs_review", "reason": error,
                            "requires_destination_unit": requires_unit, "confirmed_destination_unit": confirmed_unit,
                            "candidates": [source] if source else [],

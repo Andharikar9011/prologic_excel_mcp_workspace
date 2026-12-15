@@ -4,80 +4,85 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Excel Costing Workspace</title>
-  <link rel="stylesheet" href="/static/workspace.css?v=ai-review-1">
-  <script src="/static/workspace.js?v=ai-review-1" defer></script>
-  <link rel="stylesheet" href="/static/builder/builder.css?v=palette-alignment-1">
-  <script type="module" src="/static/builder/builder.js?v=ai-review-1"></script>
-  <script src="/static/ai_analysis.js?v=codex-login-1" defer></script>
-  <script src="/static/ai_review.js?v=destination-unit-1" defer></script>
+  <link rel="stylesheet" href="/static/workspace.css?v=workbook-picker-1">
+  <script src="/static/workspace.js?v=approval-review-1" defer></script>
+  <link rel="stylesheet" href="/static/builder/builder.css?v=workspace-order-1">
+  <script type="module" src="/static/builder/builder.js?v=workspace-order-1"></script>
+  <script src="/static/ai_analysis.js?v=approval-review-1" defer></script>
+  <script src="/static/workbook_destination.js?v=item-unit-label-1" defer></script>
+  <script src="/static/rfq_formula.js?v=destination-delete-1" defer></script>
+  <script src="/static/ai_review.js?v=approval-review-1" defer></script>
+  <script src="/static/rfq_job_batch.js?v=job-batch-1" defer></script>
+  <script src="/static/rfq_jobs.js?v=workbook-picker-1" defer></script>
 </head>
 <body>
-  <aside class="sidebar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">▦</span> Excel Costing</div>
+  <header class="workspace-bar">
+    <a class="brand" href="#overview">Excel Costing</a>
     <nav aria-label="Workspace">
-      <a href="#overview">Overview</a>
-      <a href="#workflow">Visual workflow</a>
-      <a href="#files">Files</a>
-      <a href="#mapping">Template mapping</a>
-      <a href="#rfq-review">RFQ review</a>
-      <a href="#ai-analysis">AI RFQ analysis</a>
-      <a href="#catalogs">Catalogs</a>
-      <a href="#search">Product search</a>
-      <a href="#run-history">Run history</a>
+      <a href="#workflow">Workflow Designer</a>
+      <a href="#ai-analysis">Analyze RFQ</a>
+      <a href="#rfq-review">Spreadsheet RFQ</a>
+      <a href="#maintenance">Maintenance</a>
     </nav>
-    <div class="local"><span></span> Local workspace</div>
-  </aside>
+  </header>
   <main>
-    <header id="overview">
-      <h1>Costing workspace</h1>
-      <p>Manage your Excel template and product catalogs.</p>
-    </header>
+    <h1 id="overview">Costing workspace</h1>
     <p id="workspace-error" role="alert" hidden></p>
-    <div class="summary">
-      <section class="panel">
-        <h2>Current template</h2>
-        <strong id="template-name">Loading…</strong>
-        <p id="template-origin"></p>
-      </section>
-      <section class="panel">
-        <h2>Catalogs indexed</h2>
-        <strong class="count" id="catalog-count">—</strong>
-      </section>
-      <section class="panel">
-        <h2>Costing runs</h2>
-        <p id="run-overview">Loading runs…</p>
-      </section>
-    </div>
     <section class="panel workflow" id="workflow" aria-labelledby="workflow-heading">
-      <h2 id="workflow-heading" class="sr-only">Visual costing workflow</h2>
+      <h2 id="workflow-heading">Workflow Designer</h2>
       <div id="graph-builder"></div>
-      <details class="workflow-setup">
-        <summary>Template mapping and dependency setup</summary>
-    <section class="panel" id="mapping">
-      <h2>Template mapping</h2>
-      <form id="mapping-form">
-        <div class="form-grid">
-          <label>Template <select id="mapping-template"><option value="">Bundled conveyor template</option><!-- template options --></select></label>
-          <label>Process instructions <select id="mapping-instructions"><option value="">Choose process instructions</option><!-- instructions options --></select></label>
-          <button type="button" id="mapping-load" class="secondary">Load draft</button>
-          <button type="button" id="mapping-demo" class="secondary">Load RFQ 002–003 demo mapping</button>
+    </section>
+      <section class="panel" id="ai-analysis">
+        <h2>Analyze RFQ</h2>
+        <p>Codex receives excerpts from the selected RFQ and, for mapping, workbook labels and cell addresses.</p>
+        <div class="subsection">
+          <div class="form-grid">
+            <button type="button" id="codex-sign-in" class="secondary">Sign in with ChatGPT</button>
+            <button type="button" id="codex-check-login" class="secondary">Check sign-in</button>
+          </div>
+          <p id="codex-login-status" role="status"></p>
         </div>
-        <p>Review candidate cells before saving. Each row describes an input, rate, or output.</p>
-        <label>Mapping fields (JSON)
-          <textarea id="mapping-fields" rows="12" spellcheck="false" required disabled></textarea>
-        </label>
-        <button type="submit" id="mapping-save" disabled>Save draft version</button>
-        <p id="mapping-status" role="status"></p>
-      </form>
-    </section>
-    <section class="panel" id="dependencies">
-      <h2>Supplementary sheets and external links</h2>
-      <p>Uses the template selected above. Map each external formula to an upload or record an approved override.</p>
-      <button type="button" id="dependency-load" class="secondary">Inspect dependencies</button>
-      <p id="dependency-status" role="status"></p>
-      <div id="dependency-list"></div>
-    </section>
-      </details>
+        <form id="ai-extract-form" class="form-grid">
+          <label>RFQ <select id="ai-rfq" aria-label="RFQ" required></select></label>
+          <input type="file" id="ai-rfq-file" aria-label="RFQ file" hidden>
+          <button type="button" id="ai-rfq-upload" class="secondary">Upload RFQ</button>
+          <button type="submit">Extract with Codex</button>
+        </form>
+        <p id="ai-rfq-upload-status" role="status"></p>
+        <p id="ai-status" role="status"></p>
+        <div id="ai-extraction"></div>
+        <section class="panel subsection" id="rfq-job-review">
+          <h3>Multi-product RFQ</h3>
+          <div class="form-grid">
+            <input type="file" id="job-rfq-file" aria-label="RFQ file" hidden>
+            <button type="button" id="job-rfq-upload" class="secondary">Upload RFQ</button>
+            <button type="button" id="job-rfq-extract" hidden>Extract and open job</button>
+            <button type="button" id="job-create" hidden>Open job for this RFQ</button>
+            <label>Saved RFQ job <select id="job-picker"></select></label>
+            <button type="button" class="secondary" id="job-reopen">Open saved job</button>
+          </div>
+          <p id="job-upload-status" role="status"></p>
+          <p id="job-status" role="status"></p>
+          <div id="job-products"></div>
+        </section>
+        <form id="ai-map-form" class="subsection" hidden>
+          <div class="form-grid">
+            <label>Quote item <select id="ai-item" aria-label="Quote item" required></select></label>
+            <label>Costing workbook <select id="ai-template" aria-label="Costing workbook" required></select></label>
+            <input type="file" id="ai-workbook-file" aria-label="Costing workbook file" accept=".xlsx,.xlsm" hidden>
+            <button type="button" id="ai-workbook-upload" class="secondary">Upload workbook</button>
+            <button type="button" class="secondary" id="ai-load-mapping">Load saved RFQ mapping</button>
+            <button type="submit">Propose workbook mapping</button>
+          </div>
+          <p id="ai-workbook-upload-status" role="status"></p>
+          <p id="ai-map-status" role="status"></p>
+        </form>
+        <div id="ai-mapping" class="table-wrap"></div>
+        <section class="panel subsection" id="review-and-resolve" hidden>
+          <h3>Review and resolve</h3>
+          <div id="ai-costing-review"></div>
+        </section>
+      </section>
     <section class="panel" id="rfq-review">
       <h2>RFQ review</h2>
       <form id="rfq-extract-form">
@@ -109,33 +114,50 @@
         </section>
       </div>
     </section>
-      <section class="panel" id="ai-analysis">
-        <h2>AI RFQ analysis</h2>
-        <p>Codex receives excerpts from the selected RFQ and, for mapping, workbook labels and cell addresses.</p>
-        <div class="subsection">
-          <div class="form-grid">
-            <button type="button" id="codex-sign-in" class="secondary">Sign in with ChatGPT</button>
-            <button type="button" id="codex-check-login" class="secondary">Check sign-in</button>
-          </div>
-          <p id="codex-login-status" role="status"></p>
-        </div>
-        <form id="ai-extract-form" class="form-grid">
-          <label>RFQ <select id="ai-rfq" aria-label="RFQ" required></select></label>
-          <button type="submit">Extract with Codex</button>
-        </form>
-        <p id="ai-status" role="status"></p>
-        <div id="ai-extraction"></div>
-        <form id="ai-map-form" class="subsection" hidden>
-          <div class="form-grid">
-            <label>Quote item <select id="ai-item" aria-label="Quote item" required></select></label>
-            <label>Costing workbook <select id="ai-template" aria-label="Costing workbook" required></select></label>
-            <button type="submit">Propose workbook mapping</button>
-          </div>
-          <p id="ai-map-status" role="status"></p>
-        </form>
-        <div id="ai-mapping" class="table-wrap"></div>
-        <div id="ai-costing-review"></div>
+    <details class="panel maintenance" id="maintenance">
+      <summary>Maintenance</summary>
+    <div class="summary">
+      <section class="panel">
+        <h2>Current template</h2>
+        <strong id="template-name">Loading…</strong>
+        <p id="template-origin"></p>
       </section>
+      <section class="panel">
+        <h2>Catalogs indexed</h2>
+        <strong class="count" id="catalog-count">—</strong>
+      </section>
+      <section class="panel">
+        <h2>Costing runs</h2>
+        <p id="run-overview">Loading runs…</p>
+      </section>
+    </div>
+      <details class="workflow-setup">
+        <summary>Template mapping and dependency setup</summary>
+    <section class="panel" id="mapping">
+      <h2>Template mapping</h2>
+      <form id="mapping-form">
+        <div class="form-grid">
+          <label>Template <select id="mapping-template"><option value="">Bundled conveyor template</option><!-- template options --></select></label>
+          <label>Process instructions <select id="mapping-instructions"><option value="">Choose process instructions</option><!-- instructions options --></select></label>
+          <button type="button" id="mapping-load" class="secondary">Load draft</button>
+          <button type="button" id="mapping-demo" class="secondary">Load RFQ 002–003 demo mapping</button>
+        </div>
+        <p>Review candidate cells before saving. Each row describes an input, rate, or output.</p>
+        <label>Mapping fields (JSON)
+          <textarea id="mapping-fields" rows="12" spellcheck="false" required disabled></textarea>
+        </label>
+        <button type="submit" id="mapping-save" disabled>Save draft version</button>
+        <p id="mapping-status" role="status"></p>
+      </form>
+    </section>
+    <section class="panel" id="dependencies">
+      <h2>Supplementary sheets and external links</h2>
+      <p>Uses the template selected above. Map each external formula to an upload or record an approved override.</p>
+      <button type="button" id="dependency-load" class="secondary">Inspect dependencies</button>
+      <p id="dependency-status" role="status"></p>
+      <div id="dependency-list"></div>
+    </section>
+      </details>
       <section class="panel" id="workflow-compare">
         <h2>Compare completed runs</h2>
         <div class="form-grid">
@@ -146,7 +168,6 @@
         <p id="compare-status" role="status"></p>
         <div id="compare-results" class="table-wrap"></div>
       </section>
-    </section>
     <section class="panel" id="files">
       <h2>Workspace files</h2>
       <form id="upload-form">
@@ -236,6 +257,7 @@
       <p id="history-status" role="status"></p>
       <div id="history-runs"></div>
     </section>
+    </details>
   </main>
 </body>
 </html>

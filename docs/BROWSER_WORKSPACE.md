@@ -4,6 +4,15 @@ Install the project's Python requirements, then run `python -m web` from the rep
 
 The browser app loads the same catalog database as the MCP server. Both use `EXCEL_CATALOG_DB` and `EXCEL_CATALOG_DIR` when set. The app binds to loopback for local use.
 
+
+## Workspace layout
+
+Start in **Workflow Designer**. Upload the supporting sheets, connect the nodes, and choose **Save reusable workflow** to keep the design in the local **Workflow library** before attaching an RFQ. To run the saved design directly, open it, pick an RFQ on its RFQ node, and click **Finalize Workflow**. Use **Run with Codex** or **Run workflow** to open the corresponding review section below the designer.
+
+The **Analyze RFQ** section opens the review when a mapping is ready. Approval, calculation, and downloads appear in that review as the run progresses. **Spreadsheet RFQ** gives access to the structured Excel flow on the same page.
+
+Expand **Maintenance** for template mapping, supplementary dependencies, workspace files, catalog tools, run history, and comparison. The section headers let you collapse areas while you work.
+
 ## Task 02
 
 The workspace displays the bundled template, indexed catalogs and the state of costing runs. Tested the home page, static assets and workspace API.
@@ -145,7 +154,7 @@ The Codex calls receive RFQ excerpts or workbook labels and candidate addresses.
 
 1. Finalize a workflow with the RFQ and costing template, then click **Run with Codex**. If the RFQ contains several quote items, choose one before proposing a mapping. You can also start from **AI RFQ analysis** with files from the workspace.
 2. In **Template mapping**, save the workbook's output cells and any rate cells that need a catalog or manually supplied price. In the AI draft, use **Edit destination** to correct a proposed cell or **Map to a workbook cell** to map an unmatched requirement. Give the worksheet, destination, and workbook label and unit evidence. Save the edits before reviewing values.
-3. Click **Review costing inputs**. The first unresolved value opens in a full-screen prompt. Choose a cited RFQ value, enter a named **Single Value**, or upload one or more supplementary `.xlsx` or `.xlsm` workbooks. For a supplementary value, select the workbook and exact numeric cell and confirm its unit. Search by row label or cell address within the first 500 rows and 30 columns of each sheet.
+3. Click **Review costing inputs**. The first unresolved value opens in a dialog over the costing review. Choose a cited RFQ value, enter a named **Single Value**, or upload one or more supplementary `.xlsx` or `.xlsm` workbooks. For a supplementary value, select the workbook and exact numeric cell and confirm its unit. Search by row label or cell address within the first 500 rows and 30 columns of each sheet.
 4. For a missing rate, pick an exact price row from the connected indexed catalogs, use a cited supplementary price, or enter the price and currency. Approve the resulting values and acknowledge any remaining unmapped requirements.
 5. Click **Approve AI costing inputs**, then **Run LibreOffice calculation**. Download the workbook or the audit ZIP. The ZIP records the reviewed destinations, converted values, citations, manual entries, and supplementary file versions.
 
@@ -160,3 +169,23 @@ The workspace retries once with details from the validator. If the retry fails, 
 On the computer running the workspace, open **AI RFQ analysis** and click **Sign in with ChatGPT**. Codex opens its official sign-in page in your browser. Complete sign-in there and return to the costing workspace. The panel updates automatically and you can start **Run with Codex** once signed in. Codex manages its saved session. The costing workspace displays sign-in status and has no password field.
 
 If Codex proposes a destination unit the workbook cannot verify, confirm the actual workbook unit in the same review dialog. You can confirm the unit and enter or select the source value together. The approved run records the confirmation separately from the source unit.
+
+### Review multiple products from one RFQ
+
+Under **Analyze RFQ**, extract the RFQ and choose **Open job for this RFQ**. Use **Open saved job** to return to a saved extraction and its product assignments. For each quote item, select a saved workflow and click **Save assignment**. The selected workflow determines the costing workbook. To create a missing workflow, open the designer, save the workflow, and click **Refresh workflow list** in the job.
+
+Click **Propose workbook mapping** for an assigned product and review its inputs inline. Use **Product** to switch products and **Inputs to show** to focus on unresolved or unmapped requirements. Expand an input row to enter a value and its source unit, confirm an unverified destination unit, choose cited evidence, or select a price or supplementary value. The review also offers inline controls for external links and missing workbook outputs. External choices made in this review belong to the individual product.
+
+Saved assignments live in the workspace database. Applied review edits can be reopened in the same browser tab during its session. Select the products marked **Ready for approval**, then click **Review selected products**. Check the values, units, prices, and external links in the approval summary. Click **Approve and calculate selected products** to start LibreOffice.
+
+Each product shows its own progress and download links. If a calculation fails, use **Retry this product**. If its approved sources changed, refresh the product review and approve the updated inputs. **Download RFQ ZIP** is available as soon as one product completes. It includes completed workbooks, their audits, and a summary identifying products still pending.
+
+### Calculate an input from RFQ requirements
+
+Expand a requirement by its name to map it directly. To combine RFQ quantities, choose **Add formula mapping**. Pick a variable and click **Insert variable**, or type the name in square brackets. For example, `([Number of stations] * [Pitch])` computes a length when the selected pitch is a length per station. Choose a cited number if a variable has competing values. Confirm the source unit for any selected value whose RFQ citation omits it.
+
+Select the destination **Workbook** and **Worksheet**, then choose the row and column for the input cell and its workbook label. You can also select a unit-evidence cell and enter the workbook unit. The row and column lists follow the selected worksheet's populated bounds. Large sheets use range dropdowns to keep the lists manageable.
+
+Use **+ Add destination** to apply the expression to more cells. In a multi-product RFQ job, propose a mapping for each product first. The workbook dropdown then includes the other mapped products in that job. Select the intended product and workbook for each destination. **Save formula mapping** validates all destinations together and shows the result in each workbook's units. Use the **Function** picker for `add`, `subtract`, `multiply`, `divide`, `square`, `sqrt`, `cube`, `cbrt`, and `factorial`. Arithmetic operators and parentheses also work. The **Constant** picker includes π, τ, Euler’s number, the golden ratio, standard gravity, and the speed of light. Use **Custom or material constants → Add Young’s modulus** to enter the verified value for the chosen material in your specified unit.
+
+Review the result before approval. The run writes the approved numeric result and records the expression, variable values, constants, units, and citations in the audit.

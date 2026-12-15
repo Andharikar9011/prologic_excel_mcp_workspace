@@ -317,3 +317,131 @@ def test_codex_login_requires_local_origin_and_reports_sign_in(tmp_path, monkeyp
             assert [command for command, _ in calls].count(["codex", "login"]) == 1
 
     asyncio.run(exercise())
+
+
+def test_rfq_job_binds_two_products_to_distinct_reusable_workflows(tmp_path):
+    registry = SourceRegistry(tmp_path / "catalog.db", tmp_path / "sources")
+
+    async def exercise():
+        def transport():
+            return httpx.ASGITransport(app=create_app(registry))
+
+        async with httpx.AsyncClient(transport=transport(), base_url="http://127.0.0.1") as client:
+            async def upload(kind, name, content):
+                response = await client.post("/api/uploads", params={"kind": kind, "filename": name},
+                                             headers={"Content-Type": "application/octet-stream"}, content=content)
+                assert response.status_code == 201, response.text
+                return response.json()["upload_id"]
+
+            async def post(path, data, status):
+                response = await client.post(path, json=data)
+                assert response.status_code == status, response.text
+                return response.json()
+
+            rfq = await upload("rfq", "job.txt", b"Slat conveyor\nEMS\nTransfer car\n")
+            previous_rfq = await upload("rfq", "previous.txt", b"Older RFQ")
+            templates = [await upload("template", f"costing-{unit}.xlsx", workbook_bytes(unit))
+                         for unit in ("mm", "m")]
+            workflow_ids = []
+            kinds = ("rfq", "template", "analyzer", "approval", "engine", "output")
+            edges = (("rfq", "analyzer"), ("template", "analyzer"), ("analyzer", "approval"),
+                     ("approval", "engine"), ("engine", "output"))
+            for template_id in templates:
+                refs = {"rfq": previous_rfq, "template": template_id}
+                workflow = await post("/api/workflows", {
+                    "name": f"Workflow {len(workflow_ids) + 1}",
+                    "nodes": [{"id": kind, "kind": kind, "x": 0, "y": 0, "ref": refs.get(kind, "")} for kind in kinds],
+                    "edges": [{"source": source, "target": target} for source, target in edges],
+                }, 201)
+                workflow_ids.append(workflow["workflow_id"])
+
+            extraction = await post(f"/api/analysis/rfqs/{rfq}/extractions", {
+                "provider": "test", "items": [
+                    {"id": name, "name": label, "citations": [{"location": f"line {line}", "quote": label}]}
+                    for line, (name, label) in enumerate(
+                        [("slat", "Slat conveyor"), ("ems", "EMS"), ("transfer", "Transfer car")], 1)
+                ],
+            }, 201)
+            create = {"extraction_id": extraction["extraction_id"]}
+            job = await post("/api/rfq-jobs", create, 201)
+            assert (await post("/api/rfq-jobs", create, 201))["job_id"] == job["job_id"]
+            path = f'/api/rfq-jobs/{job["job_id"]}'
+            for item_id, workflow_id in zip(("slat", "ems"), workflow_ids):
+                assignment = {"workflow_id": workflow_id, "revision": job["revision"]}
+                assigned_path = f"{path}/items/{item_id}/assignment"
+                job = await post(assigned_path, assignment, 200)
+                await post(assigned_path, {**assignment, "workflow_id": None}, 400)
+                assert (await client.get(f"/api/workflows/{workflow_id}")).json()["plan"]["rfq_id"] == previous_rfq
+
+        async with httpx.AsyncClient(transport=transport(), base_url="http://127.0.0.1") as reopened:
+            saved = (await reopened.get(path)).json()
+            assert saved == job
+            products = saved["items"]
+            assert [item["status"] for item in products] == ["needs_review", "needs_review", "needs_workflow"]
+            assert [item["assignment"]["template_id"] for item in products[:2]] == templates
+            assert all(item["assignment"]["rfq_id"] == rfq for item in products[:2])
+            assert products[2]["citations"] == [{"location": "line 3", "quote": "Transfer car"}]
+
+    asyncio.run(exercise())
+
+
+def test_formula_uses_cited_quantities_and_rejects_invalid_operations():
+    import pytest
+    from rfq_analysis.contracts import Requirement
+    from rfq_analysis.formulas import formula_source
+
+    requirements = {
+        key: Requirement(id=key, label=label, candidates=[{
+            "number": value, "unit": unit, "citations": [{"location": "line 1", "quote": value}],
+        }]) for key, label, value, unit in [
+            ("station-count", "Number of stations", "15", "stations"),
+            ("pitch", "Pitch", "2500", "mm/station"),
+        ]
+    }
+    result = formula_source("=([Number of stations] - 1) * [Pitch] / 2", {}, requirements, "m")
+    assert result["value"] == "17.5"
+    assert result["operands"][0]["requirement_id"] == "station-count"
+    for expression, unit, message in [
+        ("[Pitch] / 0", "m", "divides by zero"),
+        ("[Number of stations] + [Pitch]", "m", "matching units"),
+        ("[Pitch]", "kg", "does not match"),
+        ("[Pitch] ** 2", "m", "basic arithmetic"),
+        ("SUM([Pitch])", "m", "Unknown function"),
+        ("[Missing]", "m", "Unknown RFQ variable"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            formula_source(expression, {}, requirements, unit)
+
+
+def test_formula_functions_constants_and_material_units():
+    import pytest
+    from rfq_analysis.contracts import FormulaConstant
+    from rfq_analysis.formulas import formula_source
+
+    def source(expression, unit="dimensionless", constants=None):
+        return formula_source(expression, {}, {}, unit, constants=constants)
+
+    assert source("add(subtract(7, 3), multiply(divide(12, 3), square(2)))")["value"] == "20"
+    assert source("sqrt(square(4)) + cuberoot(cube(-3)) + factorial(4)")["value"] == "25"
+    assert source("cbrt(27) - 3")["value"] == "0"
+    assert source("cbrt(2)")["value"] == "1.25992104989487"
+    assert source("divide(τ, π)")["value"] == "2"
+    gravity = source("gravity", "m/s²")
+    assert gravity["value"] == "9.80665"
+    assert gravity["constants"] == [
+        {"name": "gravity", "value": "9.80665", "unit": "m/s^2", "source": "standard"},
+    ]
+    assert source("lightspeed", "m/s")["value"] == "299792458"
+    modulus = source("[constant:Young’s modulus] / 2", "MPa", {
+        "Young’s modulus": FormulaConstant(value="200", unit="GPa"),
+    })
+    assert modulus["value"] == "100000"
+    assert modulus["constants"][0]["source"] == "operator"
+    with pytest.raises(ValueError, match="verified value"):
+        source("[constant:Young’s modulus]", "GPa")
+    with pytest.raises(ValueError, match="compatible unit powers"):
+        source("sqrt(gravity)")
+    with pytest.raises(ValueError, match="nonnegative"):
+        source("sqrt(-1)")
+    with pytest.raises(ValueError, match="dimensionless whole"):
+        source("factorial(2.5)")

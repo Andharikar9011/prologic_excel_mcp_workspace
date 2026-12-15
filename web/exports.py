@@ -89,41 +89,16 @@ def download_run(request):
     with request.app.state.registry.connect() as connection:
         ensure_runs_table(connection)
         create_schema(connection)
-        row = connection.execute("""
-            SELECT r.approved_at, r.snapshot_json, c.status, c.updated_at, c.session_id, c.result_json
-            FROM costing_runs r LEFT JOIN run_calculations c USING (run_id)
-            WHERE r.run_id = ?
-        """, (run_id,)).fetchone()
+        row = export_row(connection, run_id)
     if row is None:
         return JSONResponse({"error": "Unknown run."}, status_code=404)
     if row["status"] != "completed" or not row["session_id"]:
         return JSONResponse({"error": "Downloads are available after successful validation."}, status_code=409)
 
-    session_id = row["session_id"]
-    try:
-        source = workbook_engine._session_path(session_id)
-        if not source.is_file():
-            raise FileNotFoundError("The calculated workbook is missing from this workspace.")
-    except (OSError, ValueError) as exc:
-        return JSONResponse({"error": str(exc)}, status_code=404)
-
     temp = TemporaryDirectory(prefix="costing-download-")
     try:
         folder = Path(temp.name)
-        workbook = folder / f"costing-run-{run_id}.xlsx"
-        sources = portable_workbook(source, workbook, source.parent / f"{session_id}_links")
-        audit = folder / f"costing-run-{run_id}-audit.json"
-        audit.write_text(json.dumps({
-            "run_id": run_id, "status": row["status"], "approved_at": row["approved_at"],
-            "completed_at": row["updated_at"], "approved_inputs": json.loads(row["snapshot_json"]),
-            "calculation": json.loads(row["result_json"]),
-            "artifacts": {
-                "workbook": {"filename": workbook.name, "sha256": workbook_hash(workbook)},
-                "external_sources": [
-                    {"filename": name, "sha256": workbook_hash(path)} for name, path in sorted(sources.items())
-                ],
-            },
-        }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        workbook, audit, sources = write_run_artifacts(run_id, row, folder)
         bundle = folder / f"costing-run-{run_id}.zip"
         if kind == "bundle":
             with ZipFile(bundle, "w", compression=ZIP_DEFLATED) as archive:
@@ -134,9 +109,41 @@ def download_run(request):
         artifact = {"workbook": workbook, "audit": audit, "bundle": bundle}[kind]
         return FileResponse(artifact, media_type=types[kind], filename=artifact.name,
                             headers={"Cache-Control": "no-store"}, background=BackgroundTask(temp.cleanup))
+    except FileNotFoundError as exc:
+        temp.cleanup()
+        return JSONResponse({"error": str(exc)}, status_code=404)
     except (OSError, ValueError, BadZipFile, ElementTree.ParseError) as exc:
         temp.cleanup()
         return JSONResponse({"error": str(exc)}, status_code=409)
     except Exception:
         temp.cleanup()
         raise
+
+def export_row(connection, run_id):
+    return connection.execute("""
+        SELECT r.approved_at, r.snapshot_json, c.status, c.updated_at, c.session_id, c.result_json
+        FROM costing_runs r LEFT JOIN run_calculations c USING (run_id)
+        WHERE r.run_id = ?
+    """, (run_id,)).fetchone()
+
+
+def write_run_artifacts(run_id, row, folder):
+    session_id = row["session_id"]
+    source = workbook_engine._session_path(session_id)
+    if not source.is_file():
+        raise FileNotFoundError("The calculated workbook is missing from this workspace.")
+    workbook = folder / f"costing-run-{run_id}.xlsx"
+    sources = portable_workbook(source, workbook, source.parent / f"{session_id}_links")
+    audit = folder / f"costing-run-{run_id}-audit.json"
+    audit.write_text(json.dumps({
+        "run_id": run_id, "status": row["status"], "approved_at": row["approved_at"],
+        "completed_at": row["updated_at"], "approved_inputs": json.loads(row["snapshot_json"]),
+        "calculation": json.loads(row["result_json"]),
+        "artifacts": {
+            "workbook": {"filename": workbook.name, "sha256": workbook_hash(workbook)},
+            "external_sources": [
+                {"filename": name, "sha256": workbook_hash(path)} for name, path in sorted(sources.items())
+            ],
+        },
+    }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return workbook, audit, sources

@@ -237,18 +237,24 @@ function Builder() {
     })), edges: edges.map(({ source, target }) => ({ source, target })) };
   }
 
-  async function validate(finalize) {
+  async function validate(finalize, reusable = false) {
     open("workflow-actions");
     setBusy(true);
     setErrors([]);
     setNotice("");
     try {
-      const result = await request(finalize ? "/api/workflows" : "/api/workflows/validate", graph());
+      const candidate = graph();
+      if (reusable) candidate.nodes = candidate.nodes.map((item) =>
+        item.kind === "rfq" ? { ...item, ref: "" } : item);
+      const endpoint = reusable ? "/api/workflows?reusable=1" : finalize ? "/api/workflows" : "/api/workflows/validate";
+      const result = await request(endpoint, candidate);
       setErrors(result.errors);
       if (result.errors.length) return;
       if (finalize) {
+        if (reusable) setNodes((current) => current.map((item) =>
+          item.data.kind === "rfq" ? { ...item, data: { ...item.data, ref: "", pendingName: "" } } : item));
         setSaved(result);
-        setNotice("Workflow finalized and saved to the library.");
+        setNotice(reusable ? "Reusable workflow saved to the library." : "Workflow finalized and saved to the library.");
       } else setNotice("Connections and file selections passed validation.");
     } catch (failure) {
       setErrors([failure.message]);
@@ -286,7 +292,7 @@ function Builder() {
   }
 
   function run(analyzeWithCodex = false) {
-    if (!saved) return;
+    if (!saved?.plan.rfq_id) return;
     open("monitor");
     setTab("monitor");
     setProgress({ stage: "analyzer", message: "Preparing RFQ review." });
@@ -444,8 +450,9 @@ function Builder() {
       <div className="builder-footer" id="builder-content-workflow-actions" hidden={!opened("workflow-actions")}>
       <label>Workflow name<input maxLength={100} value={name} onChange={(event) => { setName(event.target.value); invalidate(); }}/></label>
       <button className="secondary" type="button" disabled={busy} onClick={() => validate(false)}>Validate workflow</button>
-      <button type="button" disabled={!saved || busy} onClick={() => run()}><CirclePlay size={17}/> Run workflow</button>
-      <button type="button" className="secondary" disabled={!saved || busy} onClick={() => run(true)}>Run with Codex</button>
+      <button type="button" className="secondary" disabled={busy} onClick={() => validate(true, true)}>Save reusable workflow</button>
+      <button type="button" disabled={!saved?.plan.rfq_id || busy} onClick={() => run()}><CirclePlay size={17}/> Run workflow</button>
+      <button type="button" className="secondary" disabled={!saved?.plan.rfq_id || busy} onClick={() => run(true)}>Run with Codex</button>
       <p role="status">{notice}</p>
       {!!errors.length && <ul className="error" role="alert">{errors.map((error) => <li key={error}>{error}</li>)}</ul>}
       </div>

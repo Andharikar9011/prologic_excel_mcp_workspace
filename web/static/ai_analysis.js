@@ -1,4 +1,7 @@
 const aiRfq = byId("ai-rfq");
+const aiRfqFile = byId("ai-rfq-file");
+const aiRfqUpload = byId("ai-rfq-upload");
+const aiRfqUploadStatus = byId("ai-rfq-upload-status");
 const aiTemplate = byId("ai-template");
 const aiItem = byId("ai-item");
 const aiStatus = byId("ai-status");
@@ -19,6 +22,7 @@ function aiProgress(stage, message, context) {
 function showAiFiles(data) {
   if (!data) return;
   const formats = data.workflow_upload_formats?.rfq || [];
+  aiRfqFile.accept = byId("job-rfq-file").accept = formats.join(",");
   updateOptions(aiRfq, "Choose an uploaded RFQ", data.uploads.filter((file) => file.kind === "rfq"
     && formats.some((suffix) => file.filename.toLowerCase().endsWith(suffix))).map(mappingFileOption));
   updateOptions(aiTemplate, "Choose a costing workbook", [
@@ -27,8 +31,50 @@ function showAiFiles(data) {
   ]);
 }
 
+function selectUploadedFile(select, saved) {
+  if (![...select.options].some((option) => option.value === saved.upload_id)) {
+    select.add(new Option(mappingFileOption(saved).label, saved.upload_id));
+  }
+  select.value = saved.upload_id;
+  select.dispatchEvent(new Event("change"));
+}
+
+function bindAnalysisUpload(input, button, status, kind, onUploaded) {
+  button.addEventListener("click", () => input.click());
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (!file) return;
+    button.disabled = true;
+    status.classList.remove("error");
+    status.textContent = "Uploading file…";
+    try {
+      const formats = input.accept.split(",").filter(Boolean);
+      if (formats.length && !formats.some((suffix) => file.name.toLowerCase().endsWith(suffix))) {
+        throw new Error(`Choose a file in a supported format (${formats.join(", ")}).`);
+      }
+      const saved = await api(`/api/uploads?${new URLSearchParams({ kind, filename: file.name })}`, {
+        method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
+      });
+      await refreshWorkspace();
+      onUploaded(saved);
+      status.textContent = `Uploaded and selected ${saved.filename}.`;
+    } catch (failure) {
+      status.classList.add("error");
+      status.textContent = failure.message;
+    } finally {
+      button.disabled = false;
+      input.value = "";
+    }
+  });
+}
+
+bindAnalysisUpload(aiRfqFile, aiRfqUpload, aiRfqUploadStatus, "rfq", (saved) => selectUploadedFile(aiRfq, saved));
+bindAnalysisUpload(byId("ai-workbook-file"), byId("ai-workbook-upload"), byId("ai-workbook-upload-status"),
+  "template", (saved) => selectUploadedFile(aiTemplate, saved));
+
 function showAiExtraction(result) {
   analysisResult = result;
+  window.dispatchEvent(new CustomEvent("costing:extraction", { detail: result }));
   aiExtraction.replaceChildren();
   for (const item of result.extraction.items) {
     const section = element("details");
@@ -58,10 +104,16 @@ function showAiExtraction(result) {
   aiMapForm.hidden = false;
 }
 
+function workbookDisplayName(templateId) {
+  if (templateId === "sample") return "Bundled conveyor template";
+  return window.costingWorkspace?.uploads?.find((file) => file.upload_id === templateId)?.filename || templateId;
+}
+
 function showAiMapping(result, context) {
+  const formulaContext = { requirementsFor: (id) => analysisResult.extraction.items.find((item) => item.id === id)?.requirements };
   const table = element("table");
   const header = table.createTHead().insertRow();
-  for (const text of ["Requirement", "Proposed workbook cell", "Value in workbook units", "Review"]) {
+  for (const text of ["Requirement", "Proposed workbook cell", "Value in the unit used in the workbook", "Review"]) {
     const heading = element("th", text);
     heading.scope = "col";
     header.append(heading);
@@ -78,36 +130,191 @@ function showAiMapping(result, context) {
       ? `Converted from ${field.original_value} ${field.original_unit}` : "Proposed")));
     review.append(mappingEditor(result, context, field.requirement_id, field));
   }
-  const matched = new Set(result.fields.map((field) => field.requirement_id));
+  const derived = result.derived_fields || [];
+  const saveMapping = (edited) => {
+    showAiMapping(edited, context);
+    showAiCosting(edited, analysisResult, context);
+    aiMappingStatus.textContent = `Saved mapping draft v${edited.version}. Review costing inputs again.`;
+  };
+  for (const field of derived) {
+    const row = body.insertRow();
+    row.insertCell().textContent = field.label;
+    row.insertCell().textContent = `${field.sheet}!${field.cell} · ${field.workbook_label}`;
+    row.insertCell().textContent = `${field.value} ${field.expected_unit}`;
+    row.insertCell().append(element("p", field.expression), formulaEditor(result, item.requirements, saveMapping, field, formulaContext));
+  }
+  const matched = new Set([
+    ...result.fields.map((field) => field.requirement_id),
+    ...derived.flatMap((field) => field.operands.map((operand) => operand.requirement_id)),
+  ]);
   const unmatched = item.requirements.filter((field) => !matched.has(field.id));
   aiMapping.replaceChildren();
-  clearAiCosting();
-  if (result.fields.length) aiMapping.append(table);
+  aiMapping.append(mappingVersions(result, saveMapping), templateDraftControls(result, context));
+  if (result.fields.length || derived.length) aiMapping.append(table);
   if (unmatched.length) {
-    const list = element("ul");
+    const list = element("ul", undefined, "unmapped-list");
     for (const field of unmatched) {
-      const entry = element("li", field.label);
-      entry.append(mappingEditor(result, context, field.id));
+      const entry = element("li");
+      entry.append(mappingEditor(result, context, field.id, undefined, saveMapping, field.label));
       list.append(entry);
     }
-    aiMapping.append(element("h3", "Unmapped requirements"), list);
+    aiMapping.append(element("h3", "Unmapped requirements"), unmappedMappingInstruction(), list);
+  }
+  if (item.requirements.some((field) => field.candidates.some((candidate) => candidate.number != null))) {
+    aiMapping.append(formulaEditor(result, item.requirements, saveMapping, undefined, formulaContext));
   }
 }
 
-function mappingEditor(result, context, requirement, existing) {
-  const details = element("details");
-  details.append(element("summary", existing ? "Edit destination" : "Map to a workbook cell"));
-  const form = element("form", undefined, "form-grid");
+function mappingVersions(mapping, onSave) {
+  const section = element("div", undefined, "subsection");
+  const controls = element("div", undefined, "form-grid");
+  const versions = selectField("Saved RFQ mapping version", [
+    [mapping.proposal_id, `Version ${mapping.version} (in use)`],
+  ]);
+  const status = element("p", `Using RFQ mapping draft v${mapping.version}.`);
+  status.setAttribute("role", "status");
+  const load = element("button", "Use this version", "secondary");
+  const save = element("button", "Save RFQ mapping as new version", "secondary");
+  load.type = save.type = "button";
+  const base = `/api/analysis/extractions/${mapping.extraction_id}/mappings?`;
+  api(base + new URLSearchParams({ template_id: mapping.template_id, item_id: mapping.item_id }))
+    .then(({ mappings }) => {
+      if (!section.isConnected || !mappings.length) return;
+      versions.select.replaceChildren(...mappings.map((draft) => new Option(
+        `Version ${draft.version}${draft.proposal_id === mapping.proposal_id ? " (in use)" : ""}`, draft.proposal_id)));
+      versions.select.value = mapping.proposal_id;
+    }).catch((failure) => { if (section.isConnected) status.textContent = failure.message; });
+  async function change(action) {
+    load.disabled = save.disabled = true;
+    status.classList.remove("error");
+    try {
+      const next = await action();
+      if (section.isConnected) onSave(next);
+    } catch (failure) {
+      status.classList.add("error");
+      status.textContent = failure.message;
+    } finally { load.disabled = save.disabled = false; }
+  }
+  load.addEventListener("click", () => change(() => api(`/api/analysis/mappings/${versions.select.value}`)));
+  save.addEventListener("click", () => change(() => saveWorkbookMapping(mapping, mappingFieldsForSave(mapping))));
+  controls.append(versions.group, load, save);
+  section.append(controls, status);
+  return section;
+}
+
+function templateDraftControls(mapping, context, open = false) {
+  const section = element("details");
+  section.append(element("summary", "Template mapping and costing outputs"));
+  const inner = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  section.append(status, inner);
+  const instructions = context.workflow_id ? latestAiGraph?.plan.instructions_id : null;
+  const assignment = { template_id: mapping.template_id, instructions_id: instructions };
+  const url = `/api/mappings/draft?${new URLSearchParams({ template_id: mapping.template_id })}`;
+  async function render() {
+    const draft = await api(url);
+    if (!section.isConnected) return;
+    status.classList.remove("error");
+    status.textContent = draft.version ? `Using template mapping v${draft.version}.` : "Template mapping has no saved version yet.";
+    inner.replaceChildren();
+    const outputs = draft.fields.filter((field) => field.role === "output");
+    const inputList = element("ul");
+    for (const field of draft.fields) inputList.append(element("li", `${field.label} · ${field.sheet}!${field.cell} · ${field.role}`));
+    inner.append(inputList);
+    if (outputs.length) {
+      const form = element("form", undefined, "form-grid");
+      const selection = selectField("Process instructions", [
+        ["", "None"], ...(window.costingWorkspace?.uploads || []).filter((file) => file.kind === "instructions" && file.is_latest)
+          .map((file) => [file.upload_id, mappingFileOption(file).label]),
+      ]);
+      selection.select.value = instructions || draft.instructions_id || "";
+      selection.select.disabled = Boolean(instructions);
+      const save = element("button", "Save template draft version");
+      save.type = "submit";
+      form.append(selection.group, save);
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        save.disabled = true;
+        try {
+          const current = await api(url);
+          if (current.version !== draft.version) {
+            await render();
+            throw new Error("The template mapping changed. Review the updated draft and save again.");
+          }
+          await postJson("/api/mappings/draft", {
+            template_id: mapping.template_id, instructions_id: instructions || selection.select.value || null,
+            fields: current.fields,
+          });
+          await render();
+          if (reviewController?.payload.ai.proposal_id === mapping.proposal_id) await refreshAiCosting(reviewController);
+        } catch (failure) {
+          status.classList.add("error");
+          status.textContent = failure.message;
+        } finally { save.disabled = false; }
+      });
+      inner.append(form);
+    }
+    inner.append(jobOutputEditor(assignment, outputs, async () => {
+      await render();
+      if (reviewController?.payload.ai.proposal_id === mapping.proposal_id) await refreshAiCosting(reviewController);
+    }));
+  }
+  section.addEventListener("toggle", () => {
+    if (section.open) render().catch((failure) => { status.textContent = failure.message; status.classList.add("error"); });
+  });
+  if (open) section.open = true;
+  return section;
+}
+
+function unmappedMappingInstruction() {
+  return element("p", "Expand a requirement to map it to a workbook cell.");
+}
+
+const destinationFields = [
+  ["sheet", "Worksheet"], ["cell", "Destination cell"], ["label_cell", "Workbook label cell"],
+  ["unit_cell", "Unit of Item used in Workbook cell (optional)", true], ["expected_unit", "Unit of Item used in Workbook"],
+];
+
+function mappingDestination(form, existing, needsUnit = false) {
   const controls = {};
-  for (const [key, label, optional] of [
-    ["sheet", "Worksheet"], ["cell", "Destination cell"], ["label_cell", "Workbook label cell"],
-    ["unit_cell", "Workbook unit cell (optional)", true], ["expected_unit", "Workbook unit (if numeric)", true],
-  ]) {
+  for (const [key, label, optional] of destinationFields) {
     const field = textField(label, existing?.[key] || "");
-    field.input.required = !optional;
+    field.input.required = !optional && (key !== "expected_unit" || needsUnit);
     controls[key] = field.input;
     form.append(field.group);
   }
+  return () => {
+    const values = Object.fromEntries(Object.entries(controls).map(([key, input]) => [key, input.value.trim()]));
+    return { ...values, unit_cell: values.unit_cell || null };
+  };
+}
+
+function mappingFieldsForSave(result) {
+  const destination = (field) => Object.fromEntries(destinationFields.map(([key]) => [key, field[key]]));
+  return {
+    fields: result.fields.map((field) => ({ ...destination(field), requirement_id: field.requirement_id })),
+    derived_fields: (result.derived_fields || []).map((field) => ({
+      ...destination(field), label: field.label, expression: field.expression, choices: field.choices, operand_units: field.operand_units || {}, constants: field.constants || {}, source_item_id: field.source_item_id || null,
+    })),
+  };
+}
+
+function saveWorkbookMapping(result, fields) {
+  return postJson(`/api/analysis/extractions/${result.extraction_id}/mappings`, {
+    item_id: result.item_id, template_id: result.template_id, proposed_family: result.proposed_family, ...fields,
+  });
+}
+
+function mappingEditor(result, context, requirement, existing, onSave = (edited) => {
+  showAiMapping(edited, context);
+  showAiCosting(edited, analysisResult, context);
+  aiMappingStatus.textContent = `Saved mapping draft v${edited.version}. Review costing inputs again.`;
+}, title) {
+  const details = element("details");
+  details.append(element("summary", title || "Edit destination"));
+  const form = element("form", undefined, "form-grid");
+  const destination = mappingDestination(form, existing);
   const save = element("button", "Save destination");
   save.type = "submit";
   const status = element("p");
@@ -116,21 +323,14 @@ function mappingEditor(result, context, requirement, existing) {
   details.append(form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const keys = Object.keys(controls);
-    const fields = result.fields.filter((field) => field !== existing).map((field) => ({
-      requirement_id: field.requirement_id, ...Object.fromEntries(keys.map((key) => [key, field[key]])),
-    }));
-    const values = Object.fromEntries(keys.map((key) => [key, controls[key].value.trim()]));
-    fields.push({ requirement_id: requirement, ...values, unit_cell: values.unit_cell || null });
+    const next = mappingFieldsForSave(result);
+    if (existing) next.fields.splice(result.fields.indexOf(existing), 1);
+    next.fields.push({ requirement_id: requirement, ...destination() });
     save.disabled = true;
     try {
-      const edited = await postJson(`/api/analysis/extractions/${result.extraction_id}/mappings`, {
-        item_id: result.item_id, template_id: result.template_id, proposed_family: result.proposed_family, fields,
-      });
+      const edited = await saveWorkbookMapping(result, next);
       if (!details.isConnected) return;
-      showAiMapping(edited, context);
-      showAiCosting(edited, analysisResult, context);
-      aiMappingStatus.textContent = `Saved mapping draft v${edited.version}. Review costing inputs again.`;
+      await onSave(edited);
     } catch (failure) {
       status.classList.add("error");
       status.textContent = failure.message;
@@ -141,12 +341,39 @@ function mappingEditor(result, context, requirement, existing) {
   return details;
 }
 
+byId("ai-load-mapping").addEventListener("click", async () => {
+  if (!analysisResult || !aiItem.value || !aiTemplate.value) {
+    aiMappingStatus.textContent = "Choose a quote item and costing workbook first.";
+    return;
+  }
+  const attempt = ++mappingAttempt;
+  const extraction = analysisResult;
+  const query = new URLSearchParams({ template_id: aiTemplate.value, item_id: aiItem.value });
+  const graph = latestAiGraph;
+  const context = graph?.plan.rfq_id === extraction.rfq_id && graph.plan.template_id === aiTemplate.value
+    ? { workflow_id: graph.workflow_id } : {};
+  aiMappingStatus.classList.remove("error");
+  try {
+    const { mappings } = await api(`/api/analysis/extractions/${extraction.extraction_id}/mappings?${query}`);
+    if (!mappings.length) throw new Error("There are no saved mappings for this quote item and workbook.");
+    const mapping = await api(`/api/analysis/mappings/${mappings[0].proposal_id}`);
+    if (attempt !== mappingAttempt) return;
+    showAiMapping(mapping, context);
+    showAiCosting(mapping, extraction, context);
+    aiMappingStatus.textContent = `Loaded RFQ mapping draft v${mapping.version}.`;
+  } catch (failure) {
+    if (attempt !== mappingAttempt) return;
+    aiMappingStatus.classList.add("error");
+    aiMappingStatus.textContent = failure.message;
+  }
+});
+
 async function proposeAiMapping(context = {}) {
   if (!analysisResult || !aiItem.value || !aiTemplate.value) return;
   const current = ++mappingAttempt;
   const extraction = analysisResult;
   const payload = { item_id: aiItem.value, template_id: aiTemplate.value, ...context };
-  const button = aiMapForm.querySelector("button");
+  const button = aiMapForm.querySelector('button[type="submit"]');
   button.disabled = true;
   aiMappingStatus.classList.remove("error");
   aiMappingStatus.textContent = "Codex is matching the saved requirements to workbook labels…";
@@ -179,7 +406,7 @@ async function runAiExtraction(context = {}) {
   clearAiCosting();
   aiMapForm.hidden = true;
   aiMappingStatus.textContent = "";
-  const button = aiExtractForm.querySelector("button");
+  const button = aiExtractForm.querySelector('button[type="submit"]');
   button.disabled = true;
   aiStatus.classList.remove("error");
   aiStatus.textContent = "Codex is extracting requirements from the selected RFQ…";
@@ -191,6 +418,7 @@ async function runAiExtraction(context = {}) {
     aiStatus.textContent = `Saved extraction v${result.version} · ${result.extraction.items.length} quote item(s)`;
     if (context.workflow_id && aiItem.value && aiTemplate.value) await proposeAiMapping(context);
     else aiProgress("approval", "Codex extraction saved. Choose a quote item to propose a mapping.", context);
+    return result;
   } catch (failure) {
     if (current !== analysisAttempt) return;
     aiStatus.classList.add("error");

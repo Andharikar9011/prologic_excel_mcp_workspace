@@ -100,3 +100,11 @@
 }
 
 @media(max-width:480px) { .builder-palette .palette-group { grid-template-columns:minmax(0, 1fr); } }
+
+.builder-main, .builder-palette, .builder-toolbar > *, .builder-footer > *, .builder-inspector-fields > * {
+  min-width: 0;
+  max-width: 100%;
+}
+@media (max-width: 780px) {
+  .builder-grid { grid-template-columns: minmax(0, 1fr); }
+}

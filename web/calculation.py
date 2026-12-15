@@ -42,7 +42,13 @@ def calculate(request, run, attempt):
     registry = request.app.state.registry
     run_id = run["run_id"]
     try:
-        update_progress(registry, run_id, attempt, "preparing")
+        with registry.connect() as connection:
+            claimed = connection.execute("""
+                UPDATE run_calculations SET status = 'preparing', updated_at = ?
+                WHERE run_id = ? AND attempt = ? AND status = 'queued'
+            """, (datetime.now(timezone.utc).isoformat(), run_id, attempt))
+            if claimed.rowcount != 1:
+                return
         snapshot = current_snapshot(request, run)
         source, digest = template(request, snapshot["template_id"])
         if digest != snapshot["template_sha256"]:
@@ -116,22 +122,29 @@ def start_calculation(request):
     except (OSError, ValueError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=409)
 
-    now = datetime.now(timezone.utc)
-    attempt = uuid4().hex
-    cutoff = (now - timedelta(minutes=5)).isoformat()
     with registry.connect() as connection:
         create_schema(connection)
         connection.execute("BEGIN IMMEDIATE")
-        existing = connection.execute("SELECT * FROM run_calculations WHERE run_id = ?", (run_id,)).fetchone()
-        if existing and (existing["status"] == "completed"
-                         or existing["status"] in ACTIVE and existing["updated_at"] > cutoff):
-            return JSONResponse({"run_id": run_id, "status": existing["status"]})
-        connection.execute("""
-            INSERT INTO run_calculations VALUES (?, ?, 'queued', ?, NULL, NULL)
-            ON CONFLICT(run_id) DO UPDATE SET attempt = excluded.attempt,
-                status = 'queued', updated_at = excluded.updated_at, session_id = NULL, result_json = NULL
-        """, (run_id, attempt, now.isoformat()))
+        status, attempt = queue_calculation(connection, run_id)
+    if attempt is None:
+        return JSONResponse({"run_id": run_id, "status": status})
     return JSONResponse(
         {"run_id": run_id, "status": "queued"}, status_code=202,
         background=BackgroundTask(calculate, request, run, attempt),
     )
+
+def queue_calculation(connection, run_id, *, retry_failed=True):
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(minutes=5)).isoformat()
+    existing = connection.execute("SELECT * FROM run_calculations WHERE run_id = ?", (run_id,)).fetchone()
+    if existing and (existing["status"] == "completed"
+                     or existing["status"] == "failed" and not retry_failed
+                     or existing["status"] in ACTIVE and existing["updated_at"] > cutoff):
+        return existing["status"], None
+    attempt = uuid4().hex
+    connection.execute("""
+        INSERT INTO run_calculations VALUES (?, ?, 'queued', ?, NULL, NULL)
+        ON CONFLICT(run_id) DO UPDATE SET attempt = excluded.attempt,
+            status = 'queued', updated_at = excluded.updated_at, session_id = NULL, result_json = NULL
+    """, (run_id, attempt, now.isoformat()))
+    return "queued", attempt

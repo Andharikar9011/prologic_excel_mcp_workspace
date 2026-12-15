@@ -9,12 +9,14 @@ from zipfile import BadZipFile
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.utils.cell import column_index_from_string, coordinate_from_string
+from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from product_retrieval.registry import workbook_hash
-from rfq_analysis.contracts import Extraction, MappingProposal, exact_conversion
+from rfq_analysis.contracts import Extraction, Record, ReviewedMappingProposal, exact_conversion
 from rfq_analysis.evidence import read_evidence, verify_citations
+from rfq_analysis.formulas import formula_source
 
 from .catalogs import catalog_action
 from .mappings import template
@@ -133,7 +135,7 @@ def get_cell(sheet, address):
     return sheet[address]
 
 
-def review_mapping_field(book, field, requirement):
+def checked_destination(book, field):
     if field.sheet not in book.sheetnames:
         raise ValueError(f"Unknown worksheet: {field.sheet}.")
     sheet = book[field.sheet]
@@ -145,14 +147,24 @@ def review_mapping_field(book, field, requirement):
         raise ValueError("The target cell must be separate from its label and unit evidence.")
     if not isinstance(label.value, str) or not label.value.strip() or label.data_type == "f":
         raise ValueError(f"{field.sheet}!{field.label_cell} has no verified input label.")
-    result = {**field.model_dump(), "cell": target.coordinate, "workbook_label": label.value,
-              "status": "needs_review", "reason": requirement.question}
+    result = {**field.model_dump(mode="json"), "cell": target.coordinate, "workbook_label": label.value,
+              "status": "needs_review"}
     unit_text = get_cell(sheet, field.unit_cell).value if field.unit_cell else label.value
     unit = field.expected_unit.lower()
+    labels = ("m", "mtr", "mtrs", "metre", "metres", "meter", "meters") if unit == "m" else (unit,)
+    pattern = "|".join(re.escape(label) for label in labels)
     unit_is_cited = unit and isinstance(unit_text, str) and re.search(
-        rf"(?<![\w/]){re.escape(unit)}(?![\w/])", unit_text.lower(),
+        rf"(?<![\w/])(?:{pattern})(?![\w/])", unit_text.lower(),
     )
     result["workbook_unit_verified"] = bool(unit_is_cited)
+    return result
+
+
+def review_mapping_field(book, field, requirement):
+    result = checked_destination(book, field)
+    result["reason"] = requirement.question
+    unit = field.expected_unit.lower()
+    unit_is_cited = result["workbook_unit_verified"]
     if len(requirement.candidates) != 1 or requirement.question:
         return result
     candidate = requirement.candidates[0]
@@ -172,7 +184,11 @@ def review_mapping_field(book, field, requirement):
     return result
 
 
-def store_mapping(request, extraction_id, proposal, *, template_sha256=None):
+class MappingBatch(Record):
+    mappings: list[ReviewedMappingProposal] = Field(min_length=1, max_length=25)
+
+
+def prepare_mapping(request, extraction_id, proposal, *, template_sha256=None):
     row = find_extraction(request, extraction_id)
     if row is None:
         raise ValueError("Unknown RFQ extraction.")
@@ -181,11 +197,13 @@ def store_mapping(request, extraction_id, proposal, *, template_sha256=None):
     if item is None:
         raise ValueError("Choose a quote item from this RFQ extraction.")
     requirements = {requirement.id: requirement for requirement in item.requirements}
+    quote_items = {quote.id: quote for quote in extraction.items}
     path, digest = template(request, proposal.template_id)
     if template_sha256 is not None and template_sha256 != digest:
         raise ValueError("The costing workbook changed during analysis.")
     used = set()
     fields = []
+    derived_fields = []
     with closing(load_workbook(path, data_only=False, keep_links=False)) as book:
         for field in proposal.fields:
             if field.requirement_id not in requirements:
@@ -195,33 +213,106 @@ def store_mapping(request, extraction_id, proposal, *, template_sha256=None):
                 raise ValueError(f"Duplicate destination {field.sheet}!{field.cell}.")
             used.add(key)
             fields.append(review_mapping_field(book, field, requirements[field.requirement_id]))
+        for field in getattr(proposal, "derived_fields", ()):
+            key = (field.sheet, field.cell.upper())
+            if key in used:
+                raise ValueError(f"Duplicate destination {field.sheet}!{field.cell}.")
+            used.add(key)
+            destination = checked_destination(book, field)
+            source_item = quote_items.get(field.source_item_id or item.id)
+            if source_item is None:
+                raise ValueError("Choose formula inputs from this RFQ extraction.")
+            sources = {req.id: req for req in source_item.requirements}
+            source = formula_source(
+                field.expression, field.choices, sources, field.expected_unit, field.operand_units, field.constants,
+            )
+            destination.update(value=source["value"], operands=source["operands"],
+                               status="proposed" if destination["workbook_unit_verified"] else "needs_review",
+                               reason="" if destination["workbook_unit_verified"] else "Confirm the workbook destination unit.")
+            derived_fields.append(destination)
     if workbook_hash(path) != digest:
         raise ValueError("The template changed while reviewing the proposed mapping.")
 
     payload = {"item_id": item.id, "proposed_family": proposal.proposed_family,
                "status": "draft", "fields": fields}
-    key = (extraction_id, proposal.template_id, digest)
+    if derived_fields:
+        payload["derived_fields"] = derived_fields
+    return extraction_id, proposal.template_id, digest, payload
+
+
+def write_mapping(connection, prepared):
+    extraction_id, template_id, digest, payload = prepared
+    key = (extraction_id, template_id, digest)
+    version = connection.execute("""
+        SELECT coalesce(max(version), 0) + 1 FROM rfq_mapping_proposals
+        WHERE extraction_id = ? AND template_id = ? AND template_sha256 = ?
+    """, key).fetchone()[0]
+    cursor = connection.execute("""
+        INSERT INTO rfq_mapping_proposals
+        (extraction_id, template_id, template_sha256, version, created_at, payload)
+        VALUES (?, ?, ?, ?, ?, ?)
+    """, (*key, version, datetime.now(timezone.utc).isoformat(), json.dumps(payload)))
+    return {"proposal_id": cursor.lastrowid, "extraction_id": extraction_id, "template_id": template_id,
+            "template_sha256": digest, "version": version, **payload}
+
+
+def store_mapping(request, extraction_id, proposal, *, template_sha256=None):
+    prepared = prepare_mapping(request, extraction_id, proposal, template_sha256=template_sha256)
     with request.app.state.registry.connect() as connection:
         create_schema(connection)
         connection.execute("BEGIN IMMEDIATE")
-        version = connection.execute("""
-            SELECT coalesce(max(version), 0) + 1 FROM rfq_mapping_proposals
-            WHERE extraction_id = ? AND template_id = ? AND template_sha256 = ?
-        """, key).fetchone()[0]
-        cursor = connection.execute("""
-            INSERT INTO rfq_mapping_proposals
-            (extraction_id, template_id, template_sha256, version, created_at, payload)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (*key, version, datetime.now(timezone.utc).isoformat(), json.dumps(payload)))
-        proposal_id = cursor.lastrowid
-    return {"proposal_id": proposal_id, "extraction_id": extraction_id, "template_id": proposal.template_id,
-            "template_sha256": digest, "version": version, **payload}
+        return write_mapping(connection, prepared)
+
+
+async def save_mapping_batch(request):
+    def save(data):
+        keys = [(mapping.item_id, mapping.template_id) for mapping in data.mappings]
+        if len(set(keys)) != len(keys):
+            raise ValueError("Submit one mapping for each product and workbook.")
+        extraction_id = request.path_params["extraction_id"]
+        prepared = [prepare_mapping(request, extraction_id, mapping) for mapping in data.mappings]
+        with request.app.state.registry.connect() as connection:
+            create_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            return {"mappings": [write_mapping(connection, mapping) for mapping in prepared]}
+
+    return await catalog_action(request, MappingBatch, save, 201)
+
+
+def workbook_coordinates(request):
+    try:
+        path, digest = template(request, request.path_params["template_id"])
+        with closing(load_workbook(path, read_only=True, keep_links=False)) as book:
+            worksheets = []
+            for sheet in book.worksheets:
+                if sheet.max_row is None or sheet.max_column is None:
+                    sheet.calculate_dimension(force=True)
+                worksheets.append({
+                    "name": sheet.title, "rows": max(1, sheet.max_row or 1), "columns": max(1, sheet.max_column or 1),
+                })
+        if workbook_hash(path) != digest:
+            raise ValueError("The workbook changed while reading its worksheets.")
+        return JSONResponse({"worksheets": worksheets})
+    except (OSError, ValueError, BadZipFile) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def save_mapping(request: Request):
     return await catalog_action(
-        request, MappingProposal, lambda data: store_mapping(request, request.path_params["extraction_id"], data), 201,
+        request, ReviewedMappingProposal, lambda data: store_mapping(request, request.path_params["extraction_id"], data), 201,
     )
+
+
+def list_mappings(request):
+    with request.app.state.registry.connect() as connection:
+        create_schema(connection)
+        rows = connection.execute("""
+            SELECT proposal_id, version, created_at FROM rfq_mapping_proposals
+            WHERE extraction_id = ? AND template_id = ? AND json_extract(payload, '$.item_id') = ?
+            ORDER BY version DESC LIMIT 50
+        """, (request.path_params["extraction_id"], request.query_params.get("template_id"),
+              request.query_params.get("item_id"))).fetchall()
+    return JSONResponse({"mappings": [dict(row) for row in rows]})
 
 
 def get_mapping(request: Request):

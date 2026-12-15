@@ -10,7 +10,7 @@ const workspacePanels = new Map();
 
 function installWorkspacePanels() {
   const panels = document.querySelectorAll(
-    'section.panel:not(#workflow), #price-review, #calculate-section',
+    'section.panel, #price-review, #calculate-section',
   );
   panels.forEach((panel, index) => {
     const heading = panel.querySelector(":scope > h2, :scope > h3");
@@ -33,7 +33,7 @@ function installWorkspacePanels() {
     content.append(...contents);
     panel.replaceChildren(header, content);
     workspacePanels.set(panel, setOpen);
-    setOpen(["price-review", "calculate-section"].includes(panel.id));
+    setOpen(["workflow", "ai-analysis", "review-and-resolve", "rfq-job-review", "price-review", "calculate-section"].includes(panel.id));
     toggle.addEventListener("click", () => setOpen(content.hidden));
   });
 }
@@ -431,12 +431,17 @@ byId("mapping-load").addEventListener("click", async () => {
 byId("mapping-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   await submit(event.currentTarget, mappingStatus, "Validating the draft…", async () => {
+    const fields = JSON.parse(mappingFields.value);
+    if (Array.isArray(fields) && !fields.length) {
+      throw new Error("Add a workbook output or input before saving. In Analyze RFQ, use Template mapping and costing outputs to add an output.");
+    }
     const result = await postJson("/api/mappings/draft", {
       template_id: mappingTemplate.value || "sample",
       instructions_id: byId("mapping-instructions").value || null,
-      fields: JSON.parse(mappingFields.value),
+      fields,
     });
     mappingStatus.textContent = `Saved draft version ${result.version} for review.`;
+    window.dispatchEvent(new CustomEvent("costing:template-draft", { detail: result }));
   });
 });
 const dependencyList = byId("dependency-list");
@@ -447,7 +452,7 @@ mappingTemplate.addEventListener("change", () => {
   dependencyStatus.textContent = "";
 });
 
-function showDependency(item, templateId) {
+function showDependency(item, templateId, save = (payload) => postJson("/api/mappings/dependencies", payload)) {
   const form = element("form", undefined, "subsection");
   form.append(element("h3", `${item.sheet}!${item.cell}`), element("p", item.formula));
   if (!item.reference) {
@@ -497,12 +502,13 @@ function showDependency(item, templateId) {
     event.preventDefault();
     await submit(form, status, "Validating resolution…", async () => {
       const isOverride = choice.value === "override";
-      const result = await postJson("/api/mappings/dependencies", {
+      const result = await save({
         template_id: templateId, sheet: item.sheet, cell: item.cell,
         supplement_id: isOverride ? null : choice.value || null,
         value: isOverride ? amount.value : null, unit: isOverride ? unit.value : "",
       });
       status.textContent = result.resolution ? "Saved for review." : "Unresolved.";
+
     });
   });
   return form;

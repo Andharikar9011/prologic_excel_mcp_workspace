@@ -1,0 +1,7 @@
+DEMO ONLY
+RFQ DEMO-RFQ-001 tests uploads, template mapping and catalog search.
+
+1. Read the slat length in mm and conveyor length in m from the RFQ. Review H13 and H17 on Slat Conveyor_Costing_Summary as candidate writable cells.
+2. Register both demo catalogs. Search for DEMO-SEN-20 and compare the two cited INR prices. Ask the operator to choose an exact source row. A missing price stays unavailable.
+3. Keep the selected price in the demo review record until the workbook owner identifies an appropriate writable rate cell. Preserve formulas, including Calculation sheet!E39.
+4. Use the demo values for workflow testing. Engineering suitability, purchase prices and final costing require reviewed business inputs.

@@ -59,8 +59,27 @@ def create_schema(connection):
     """)
 
 
+def matches_slat_layout(path, digest):
+    if digest == workbook_hash(SAMPLE):
+        return True
+    summary, workout, calc = "Slat Conveyor_Costing_Summary", "Slat Conveyor_Work_out", "Calculation sheet"
+    anchors = {
+        summary: ("G13", "G17", "L23"),
+        workout: ("O71",),
+        calc: ("C7", "C9", "C13", "C33", "C35", "E57", "E74"),
+    }
+    inputs = {summary: ("H13", "H17"), calc: ("E7", "E9", "E33", "E35")}
+    with closing(load_workbook(path, read_only=True)) as book, closing(load_workbook(SAMPLE, read_only=True)) as sample:
+        if set(book.sheetnames) != set(sample.sheetnames):
+            return False
+        return all(book[sheet][cell].value == sample[sheet][cell].value
+                   for sheet, cells in anchors.items() for cell in cells) and all(
+            book[sheet][cell].data_type == "n" for sheet, cells in inputs.items() for cell in cells
+        )
+
+
 def get_mapping_draft(request: Request, template_id: str) -> dict:
-    _, digest = template(request, template_id)
+    path, digest = template(request, template_id)
     with request.app.state.registry.connect() as connection:
         create_schema(connection)
         row = connection.execute("""
@@ -71,7 +90,7 @@ def get_mapping_draft(request: Request, template_id: str) -> dict:
         draft = MappingDraft.model_validate_json(row["draft_json"]).model_dump()
         return {**draft, "version": row["version"], "status": "draft", "template_sha256": digest}
     fields = []
-    if template_id == "sample" or digest == workbook_hash(SAMPLE):
+    if matches_slat_layout(path, digest):
         fields = [
             MappingField(label=label, sheet=sheet, cell=cell, role=role, unit=unit).model_dump()
             for label, sheet, cell, role, unit in [
@@ -89,7 +108,8 @@ def mapping_draft(request: Request) -> JSONResponse:
         template_id = request.query_params.get("template_id", "sample")
         result = get_mapping_draft(request, template_id)
         if request.query_params.get("preset") == "conveyor-demo":
-            if result["template_sha256"] != workbook_hash(SAMPLE):
+            path, digest = template(request, template_id)
+            if not matches_slat_layout(path, digest):
                 raise ValueError("The demo mapping requires the supplied conveyor template.")
             summary, calc = "Slat Conveyor_Costing_Summary", "Calculation sheet"
             result["fields"] = [

@@ -29,7 +29,9 @@ from .graphs import list_graphs, load_graph, save_graph, validate_graph
 from .mappings import mapping_draft, save_mapping_draft
 from .prices import load_price_approvals, save_price_approval
 from .rfq import extract_rfq
-from .rfq_analysis import get_evidence, get_extraction, get_mapping, list_extractions, save_extraction, save_mapping
+from .rfq_batch import calculate_batch, download_job, retry_product, review_product
+from .rfq_jobs import assign_workflow, create_job, list_jobs, load_job
+from .rfq_analysis import get_evidence, get_extraction, get_mapping, list_extractions, list_mappings, save_extraction, save_mapping, save_mapping_batch, workbook_coordinates
 from .rfq_edits import download_rfq, save_rfq_edits
 from .runs import approve_run, preview_run, run_status
 from .uploads import FORMATS, MAX_BYTES, UploadConflict, UploadStore, upload_filename
@@ -139,6 +141,14 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/runs/{run_id:int}", run_status),
         Route("/api/runs/{run_id:int}/calculate", start_calculation, methods=["POST"]),
         Route("/api/runs/{run_id:int}/calculate", calculation_status),
+        Route("/api/rfq-jobs", list_jobs),
+        Route("/api/rfq-jobs", create_job, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}", load_job),
+        Route("/api/rfq-jobs/{job_id}/review", review_product, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/calculate", calculate_batch, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/download", download_job),
+        Route("/api/rfq-jobs/{job_id}/items/{item_id}/retry", retry_product, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/items/{item_id}/assignment", assign_workflow, methods=["POST"]),
         Route("/api/workflows/validate", validate_graph, methods=["POST"]),
         Route("/api/workflows", save_graph, methods=["POST"]),
         Route("/api/workflows", list_graphs),
@@ -147,7 +157,10 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/analysis/rfqs/{rfq_id}/extractions", list_extractions),
         Route("/api/analysis/rfqs/{rfq_id}/extractions", save_extraction, methods=["POST"]),
         Route("/api/analysis/extractions/{extraction_id:int}", get_extraction),
+        Route("/api/analysis/extractions/{extraction_id:int}/mappings", list_mappings),
         Route("/api/analysis/extractions/{extraction_id:int}/mappings", save_mapping, methods=["POST"]),
+        Route("/api/analysis/extractions/{extraction_id:int}/mapping-batch", save_mapping_batch, methods=["POST"]),
+        Route("/api/analysis/workbooks/{template_id}/coordinates", workbook_coordinates),
         Route("/api/analysis/mappings/{proposal_id:int}", get_mapping),
         Route("/api/codex/login", codex_login, methods=["GET", "POST"]),
         Route("/api/analysis/rfqs/{rfq_id}/codex", analyze_with_codex, methods=["POST"]),

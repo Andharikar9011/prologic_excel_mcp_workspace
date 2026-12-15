@@ -10,14 +10,16 @@ from starlette.responses import JSONResponse
 
 from product_retrieval.indexer import normalized
 from product_retrieval.registry import workbook_hash
+from rfq_analysis.contracts import Record, RecordId
 
 from .ai_review import AiReview, build_ai_fields, resolve_value
 from .catalogs import catalog_action
-from .dependencies import dependency_report
+from .dependencies import dependency_report, resolve_dependency
 from .graphs import Graph, build_plan, get_graph
 from .mappings import get_mapping_draft
 from .prices import create_schema as create_price_schema
 from .rfq import ExtractionRequest, review_rfq
+from .rfq_jobs import assigned_product
 
 
 class WorkflowSources(BaseModel):
@@ -27,11 +29,17 @@ class WorkflowSources(BaseModel):
     supplements: list[str] = Field(default_factory=list, max_length=25)
 
 
+class JobProduct(Record):
+    job_id: RecordId
+    item_id: RecordId
+
+
 class RunReview(ExtractionRequest):
     prices: dict[str, int] = Field(default_factory=dict, max_length=100)
     workflow: WorkflowSources | None = None
     workflow_id: str | None = Field(default=None, max_length=64)
     ai: AiReview | None = None
+    job_product: JobProduct | None = None
 
 
 class RunApproval(RunReview):
@@ -53,7 +61,17 @@ def build_review(request, data):
     else:
         rfq = review_rfq(request, data, draft)
     external = dependency_report(request, data.template_id)["external"]
-    if data.workflow_id:
+    if data.job_product:
+        job, plan = assigned_product(request, data.job_product.job_id, data.job_product.item_id)
+        if (not ai_context or ai_context["extraction_id"] != job["extraction_id"]
+                or ai_context["item_id"] != data.job_product.item_id
+                or data.rfq_id != job["rfq_id"] or data.template_id != plan["template_id"]
+                or data.workflow_id != plan["workflow_id"] or data.workflow is None
+                or data.workflow.model_dump() != plan["workflow"]):
+            blockers.append("Review the correct RFQ product, workflow and workbook.")
+        if plan["instructions_id"] and plan["instructions_id"] != draft["instructions_id"]:
+            blockers.append("Select the connected process instructions in Template mapping and save the draft.")
+    elif data.workflow_id:
         graph = Graph.model_validate_json(get_graph(request, data.workflow_id)["graph_json"])
         validation = build_plan(request, graph)
         plan = validation["plan"]
@@ -95,14 +113,30 @@ def build_review(request, data):
             else:
                 connected["supplements"].append({key: saved[key] for key in ("upload_id", "sha256", "version")})
 
+    external_choices = (data.ai.external_resolutions or {}) if data.job_product and data.ai else {}
+    if external_choices.keys() - {target(item) for item in external}:
+        blockers.append("A dependency choice refers to a cell outside this workflow.")
     for item in external:
         label = f'{item["sheet"]}!{item["cell"]}'
+        choice = external_choices.get(label)
+        if choice:
+            try:
+                item["resolution"] = resolve_dependency(request, item, choice)
+                item["status"] = "mapped" if item["resolution"] else "unresolved"
+            except (OSError, ValueError) as exc:
+                item["resolution"] = None
+                item["status"] = "unresolved"
+                blockers.append(f"{label}: {exc}")
         resolution = item["resolution"]
         if not resolution:
             blockers.append(f"Resolve the external reference at {label}.")
         elif resolution["kind"] == "supplement":
             source = uploads.get(resolution["upload_id"])
-            if data.workflow is not None and resolution["upload_id"] not in data.workflow.supplements:
+            job_sources = ai_context["supplementary_sources"] if data.job_product and ai_context else []
+            active_supplements = {entry["upload_id"] for entry in job_sources}
+            if data.workflow is not None and not choice and resolution["upload_id"] not in (
+                set(data.workflow.supplements) | active_supplements
+            ):
                 blockers.append(f"Connect the supplementary workbook mapped to {label}.")
             if (not source or not source["is_latest"] or not store.path(source).is_file()
                     or workbook_hash(store.path(source)) != resolution["sha256"]):
@@ -193,6 +227,8 @@ def build_review(request, data):
         snapshot["connected_sources"] = connected
     if data.workflow_id:
         snapshot["workflow_id"] = data.workflow_id
+    if data.job_product:
+        snapshot["job_product"] = data.job_product.model_dump()
     payload = json.dumps(snapshot, sort_keys=True, ensure_ascii=False)
     return {**snapshot, "fingerprint": sha256(payload.encode()).hexdigest()}
 
@@ -210,8 +246,26 @@ def ensure_runs_table(connection):
     """)
 
 
+def save_approval(connection, review, fingerprint):
+    if review["fingerprint"] != fingerprint:
+        raise ValueError("Inputs or sources changed. Review the calculation again.")
+    if review["blockers"]:
+        raise ValueError("Resolve the items in the calculation review before approving.")
+    timestamp = datetime.now(timezone.utc).isoformat()
+    connection.execute("""
+        INSERT INTO costing_runs (fingerprint, approved_at, snapshot_json) VALUES (?, ?, ?)
+        ON CONFLICT(fingerprint) DO NOTHING
+    """, (fingerprint, timestamp, json.dumps(review)))
+    row = connection.execute(
+        "SELECT run_id, approved_at FROM costing_runs WHERE fingerprint = ?", (fingerprint,),
+    ).fetchone()
+    return row
+
+
 async def approve_run(request: Request):
     def save(data):
+        if data.job_product:
+            raise ValueError("Approve RFQ job products through the batch endpoint.")
         registry = request.app.state.registry
         with registry.connect() as connection:
             ensure_runs_table(connection)
@@ -219,18 +273,7 @@ async def approve_run(request: Request):
             build_review(request, data)
             connection.execute("BEGIN IMMEDIATE")
             review = build_review(request, data)
-            if review["fingerprint"] != data.fingerprint:
-                raise ValueError("Inputs or sources changed. Review the calculation again.")
-            if review["blockers"]:
-                raise ValueError("Resolve the items in the calculation review before approving.")
-            timestamp = datetime.now(timezone.utc).isoformat()
-            connection.execute("""
-                INSERT INTO costing_runs (fingerprint, approved_at, snapshot_json) VALUES (?, ?, ?)
-                ON CONFLICT(fingerprint) DO NOTHING
-            """, (data.fingerprint, timestamp, json.dumps(review)))
-            row = connection.execute(
-                "SELECT run_id, approved_at FROM costing_runs WHERE fingerprint = ?", (data.fingerprint,),
-            ).fetchone()
+            row = save_approval(connection, review, data.fingerprint)
         return {**dict(row), "status": "approved_for_calculation"}
 
     return await catalog_action(request, RunApproval, save, 201)
@@ -247,7 +290,7 @@ def current_snapshot(request, row):
     data = RunReview(
         template_id=snapshot["template_id"], rfq_id=snapshot["rfq"]["upload_id"],
         workflow=snapshot.get("workflow"), workflow_id=snapshot.get("workflow_id"),
-        ai=snapshot.get("ai_review", {}).get("request"),
+        ai=snapshot.get("ai_review", {}).get("request"), job_product=snapshot.get("job_product"),
         prices={rate["target"]: rate["approval_id"] for rate in snapshot["catalog_rates"]
                 if rate["approval_id"] is not None},
     )

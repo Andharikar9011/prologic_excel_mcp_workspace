@@ -1,0 +1,33 @@
+What it Contains :
+ 5 sheets each having different function
+ 
+ 1st SlatConveyor_Costing_Summary : 
+ 	4 tables -> 1st Input Data : There are various customizations in the product called Slat conveyor and as the costing depends these slight changes it is important to understand these.
+ 		 -> 2nd Necessary Data to be filled : After understanding type of product then we need to calculate for various types of components i.e. product is not a single unit it consists of multiple components joined together of dynamic details (customer requirements)
+ 		 -> 3rd Calculate: As you have the data you need to calculate the actual cost of product then each component having various dimensions as mentioned in previous table.
+ 		 -> 4th Its the STD Table it will show what to calculate in sequence.
+ 		 
+ 2nd SlatConveyor_Work_out :
+ 	1 table -> mfg (Mech) workout: We have collected details in Necessary data to be filled now This is where we figure out the components required for manufacturing it. You can see sections in this table how the product is made. 
+ 	
+ 3rd Material_Rate:
+ 	3 Tables -> 1st STD structural sections: Manufacturing components costing 
+ 		 -> 2nd Raw materials rates: Manufacturing components costing 
+ 		 -> 3rd Finish process Cost: Manufacturing components costing 
+ 
+ 4th Motor_GB:
+ 	2 Tables -> 1st AC Motor Capacity: It has list of various motors with different capacities.
+ 		 -> 2nd Price of Geared motor make wise: Its a cost sheet of different motors based on their details mentioned in table 
+ 		 
+ 5th Calculation sheet:
+	1 Table -> 1st Power Calculation : All types of calculations are done in this first the Mass Calculations  and then later Acceleration, torque,etc and finaly the power of motor is calculated.
+
+
+Now the process humans follows 
+Step 1 User Looks for Slat Conveyor in RFQ provided by the client then the product type selection Using table one from sheet one going through all A to J selections.
+Step 2 Once the product type is finalized then comes the part where Specifications of that individual product comes into play ie the second table in sheet one Necessary data to be filled. 
+Step 3 Now user fetches all the prices from purchase department for all current requirements i.e. sheet 3 and sheet 4 .
+Step 4 Now comes the part of mechanical calculations in Sheet 2, Then there are multiple sections in Mechanical calculations. Now user inputs the dimensional requirements according to production procedure and the calculations are carried out according to the formulas in the excel sheet.
+Step 5 Then comes the part of Calculation sheet in Sheet 5 , then there are some data inputs which are coming from another sheets and relevant data copied from other sheets as required if the name field is same then it is copied from other sheets. Thus after all these calculations you get values of motor power required and total weight of components
+Step 6 Now user comes the 3rd Table of sheet one where all the data is calculated from different sheets is called and final costing.
+### 

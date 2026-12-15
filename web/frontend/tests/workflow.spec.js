@@ -42,6 +42,8 @@ test("the visual workflow calculates two RFQs and exports both results", async (
   await uploadPanel.locator('input[type="file"]').setInputFiles(demo("002"));
   await expect(rfqNode).toContainText("DEMO_RFQ-002");
   await builder.getByRole("button", { name: "Close node settings" }).click();
+  await expect(page.locator("#maintenance")).not.toHaveAttribute("open", "");
+  await page.getByRole("link", { name: "Maintenance", exact: true }).click();
   const files = page.locator("#files");
   await files.getByRole("button", { name: "Expand Workspace files" }).click();
   await files.getByLabel("File category").selectOption("rfq");
@@ -101,12 +103,22 @@ test("the visual workflow calculates two RFQs and exports both results", async (
 
   const comparison = page.locator("#workflow-compare");
   await comparison.getByRole("button", { name: "Expand Compare completed runs" }).click();
+  for (const [label, suffix] of [["First run", "002"], ["Second run", "003"]]) {
+    const picker = comparison.getByRole("combobox", { name: label, exact: true });
+    const option = picker.locator("option").filter({ hasText: `DEMO_RFQ-${suffix}_Conveyor_and_Motor.xlsx` });
+    await picker.selectOption(await option.getAttribute("value"));
+  }
   await expect(comparison.getByRole("table")).toBeVisible();
   const costs = comparison.getByRole("row").filter({ hasText: "Conveyor cost" });
   for (const item of scenarios) await expect(costs).toContainText(String(item.total));
   const power = comparison.getByRole("row").filter({ hasText: "Motor power" });
   await expect(power).toHaveClass("compare-changed");
   await comparison.screenshot({ path: testInfo.outputPath("rfq-comparison.png") });
+
+  await page.setViewportSize({ width: 390, height: 900 });
+  const bounds = await comparison.getByRole("table").boundingBox();
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 
   const audits = comparison.getByRole("link", { name: "Download audit JSON" });
   const bundles = comparison.getByRole("link", { name: "Download complete ZIP" });
@@ -136,4 +148,46 @@ test("the visual workflow calculates two RFQs and exports both results", async (
       await file.close();
     }
   }
+});
+
+
+test("workspace keeps design, review, and maintenance in order on one page", async ({ page }) => {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    const sections = await page.locator("main > #workflow, main > #ai-analysis, main > #rfq-review, main > #maintenance")
+      .evaluateAll((items) => items.map((item) => item.id));
+    expect(sections).toEqual(["workflow", "ai-analysis", "rfq-review", "maintenance"]);
+    const maintenance = page.locator("#maintenance");
+    await expect(maintenance).not.toHaveAttribute("open", "");
+    await page.getByRole("button", { name: "Collapse Workflow Designer", exact: true }).click();
+    await expect(page.locator("#graph-builder")).toBeHidden();
+    await page.getByRole("button", { name: "Expand Workflow Designer", exact: true }).click();
+    await expect(page.locator("#graph-builder")).toBeVisible();
+    await page.getByRole("button", { name: "Collapse Analyze RFQ", exact: true }).click();
+    await expect(page.locator("#ai-extract-form")).toBeHidden();
+    await page.getByRole("link", { name: "Analyze RFQ", exact: true }).click();
+    await expect(page.locator("#ai-extract-form")).toBeVisible();
+    const overflow = await page.evaluate(() => {
+      if (document.documentElement.scrollWidth <= window.innerWidth) return null;
+      return [...document.querySelectorAll("main *")].filter((item) =>
+        !item.closest(".react-flow") && item.getBoundingClientRect().right > window.innerWidth)
+        .slice(0, 12).map((item) => [item.tagName, item.className, Math.round(item.getBoundingClientRect().right)]);
+    });
+    expect(overflow).toBeNull();
+  }
+});
+
+
+test("designer saves and reopens a reusable workflow before attaching an RFQ", async ({ page }) => {
+  await page.goto("/");
+  const builder = page.locator("#graph-builder");
+  await builder.getByLabel("Workflow name").fill("Reusable conveyor design");
+  await builder.getByRole("button", { name: "Save reusable workflow" }).click();
+  await expect(builder.getByText("Reusable workflow saved to the library.")).toBeVisible();
+  await page.reload();
+  await builder.getByRole("button", { name: "Workflow library" }).click();
+  await builder.locator(".entry").filter({ hasText: "Reusable conveyor design" }).getByRole("button", { name: "Load" }).click();
+  await expect(builder.getByText("Saved workflow loaded.")).toBeVisible();
+  await expect(builder.getByRole("button", { name: "Run workflow", exact: true })).toBeDisabled();
 });

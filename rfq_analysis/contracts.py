@@ -78,8 +78,7 @@ class Extraction(Record):
         return self
 
 
-class MappingField(Record):
-    requirement_id: RecordId
+class WorkbookDestination(Record):
     sheet: str = Field(min_length=1, max_length=31)
     cell: str = Field(pattern=r"^[A-Za-z]{1,3}[1-9][0-9]{0,6}$")
     label_cell: str = Field(pattern=r"^[A-Za-z]{1,3}[1-9][0-9]{0,6}$")
@@ -87,11 +86,34 @@ class MappingField(Record):
     unit_cell: str | None = Field(default=None, pattern=r"^[A-Za-z]{1,3}[1-9][0-9]{0,6}$")
 
 
+class MappingField(WorkbookDestination):
+    requirement_id: RecordId
+
+
+class FormulaConstant(Record):
+    value: Number
+    unit: str = Field(min_length=1, max_length=80)
+
+
+class FormulaMapping(WorkbookDestination):
+    label: Label
+    expression: str = Field(min_length=1, max_length=400)
+    source_item_id: RecordId | None = None
+    expected_unit: str = Field(min_length=1, max_length=80)
+    constants: dict[Label, FormulaConstant] = Field(default_factory=dict, max_length=20)
+    choices: dict[str, int] = Field(default_factory=dict, max_length=50)
+    operand_units: dict[str, Annotated[str, Field(min_length=1, max_length=80)]] = Field(default_factory=dict, max_length=50)
+
+
 class MappingProposal(Record):
     template_id: RecordId
     item_id: RecordId
     proposed_family: Label
     fields: list[MappingField] = Field(default_factory=list, max_length=250)
+
+
+class ReviewedMappingProposal(MappingProposal):
+    derived_fields: list[FormulaMapping] = Field(default_factory=list, max_length=50)
 
 
 class AnalysisProvider(Protocol):

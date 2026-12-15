@@ -1,8 +1,12 @@
 """Run the workspace for Playwright without touching local workspace data."""
 
+from contextlib import closing
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from openpyxl import load_workbook
 
 import uvicorn
 
@@ -16,4 +20,17 @@ if __name__ == "__main__":
         workbook_engine.SESSION_DIR = root / "sessions"
         workbook_engine.SESSION_DIR.mkdir()
         app = create_app(SourceRegistry(root / "catalog.db", root / "sources"))
-        uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")
+        recalculate = workbook_engine.recalculate
+        injected_failures = set()
+
+        def fail_batch_fixture_once(session_id):
+            path = workbook_engine._session_path(session_id)
+            with closing(load_workbook(path, read_only=True)) as workbook:
+                marked = "Batch retry fixture" in workbook.sheetnames
+            if marked and not injected_failures:
+                injected_failures.add("batch-retry")
+                return {"success": False, "error": "Synthetic temporary LibreOffice failure."}
+            return recalculate(session_id)
+
+        with patch.object(workbook_engine, "recalculate", fail_batch_fixture_once):
+            uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

@@ -49,7 +49,7 @@ class Graph(BaseModel):
     edges: list[GraphEdge] = Field(max_length=120)
 
 
-def build_plan(request, graph):
+def build_plan(request, graph, *, allow_unbound_rfq=False):
     errors = []
     nodes = {node.id: node for node in graph.nodes}
     kinds = {kind: [node for node in graph.nodes if node.kind == kind] for kind in (*REQUIRED, "catalog", "lookup", "supplement", "instructions")}
@@ -71,6 +71,8 @@ def build_plan(request, graph):
         if len(set(refs)) != len(refs):
             errors.append(f"Each {kind} node must use a distinct source.")
         for ref in refs:
+            if kind == "rfq" and not ref and allow_unbound_rfq:
+                continue
             if kind == "catalog":
                 valid = ref in catalogs
             elif kind == "template" and ref == "sample":
@@ -140,7 +142,7 @@ async def validate_graph(request):
 
 async def save_graph(request):
     def save(graph):
-        checked = build_plan(request, graph)
+        checked = build_plan(request, graph, allow_unbound_rfq=request.query_params.get("reusable") == "1")
         if checked["errors"]:
             raise ValueError(" ".join(checked["errors"]))
         workflow_id = uuid4().hex
@@ -168,6 +170,8 @@ def load_graph(request):
     try:
         row = get_graph(request, request.path_params["workflow_id"])
         graph = Graph.model_validate_json(row["graph_json"])
-        return JSONResponse({"workflow_id": row["workflow_id"], "graph": graph.model_dump(), **build_plan(request, graph)})
+        saved_plan = json.loads(row["plan_json"])
+        checked = build_plan(request, graph, allow_unbound_rfq=not saved_plan["rfq_id"])
+        return JSONResponse({"workflow_id": row["workflow_id"], "graph": graph.model_dump(), **checked})
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=404)

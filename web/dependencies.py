@@ -22,15 +22,18 @@ from .mappings import template
 EXTERNAL_CELL = re.compile(r"^=?'?\[(\d+)\]([^!]+?)'?!\$?([A-Z]{1,3})\$?([1-9]\d*)$", re.I)
 
 
-class Resolution(BaseModel):
+class DependencyChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
-    template_id: str = Field(max_length=64)
-    sheet: str = Field(max_length=31)
-    cell: str = Field(max_length=10)
     supplement_id: str | None = Field(default=None, max_length=64)
     value: Decimal | None = None
     unit: str = Field(default="", max_length=80)
+
+
+class Resolution(DependencyChoice):
+    template_id: str = Field(max_length=64)
+    sheet: str = Field(max_length=31)
+    cell: str = Field(max_length=10)
 
 
 def inspect_dependencies(path):
@@ -111,6 +114,36 @@ def load_dependencies(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+def resolve_dependency(request, match, data):
+    if data.supplement_id and data.value is not None:
+        raise ValueError("Choose one supplementary workbook or one approved override.")
+    resolution = None
+    if data.supplement_id:
+        reference = match["reference"]
+        if not reference:
+            raise ValueError("Workbook mapping requires a direct external cell reference.")
+        store = request.app.state.uploads
+        item = store.get(data.supplement_id, "supplement")
+        source = store.path(item)
+        if workbook_hash(source) != item["sha256"]:
+            raise ValueError("The supplementary workbook changed. Upload a new version.")
+        with closing(load_workbook(source, read_only=True, data_only=True, keep_links=False)) as book:
+            if reference["sheet"] not in book.sheetnames:
+                raise ValueError(f'The upload is missing the sheet {reference["sheet"]}.')
+            cell = book[reference["sheet"]][reference["cell"]]
+            if cell.value is None or cell.data_type == "e":
+                raise ValueError("The referenced cell is blank, uncalculated, or contains an Excel error.")
+        resolution = {"kind": "supplement", "upload_id": item["upload_id"],
+                      "filename": item["filename"], "version": item["version"], "sha256": item["sha256"]}
+    elif data.value is not None:
+        if not match["reference"]:
+            raise ValueError("An override requires a direct external cell reference.")
+        if not data.unit:
+            raise ValueError("Enter the unit or type dimensionless.")
+        resolution = {"kind": "override", "value": str(data.value), "unit": data.unit}
+    return resolution
+
+
 async def save_dependency(request):
     def save(data):
         path, digest = template(request, data.template_id)
@@ -118,32 +151,7 @@ async def save_dependency(request):
                       if item["sheet"] == data.sheet and item["cell"] == data.cell), None)
         if match is None:
             raise ValueError("Choose an external formula from the selected template.")
-        if data.supplement_id and data.value is not None:
-            raise ValueError("Choose one supplementary workbook or one approved override.")
-        resolution = None
-        if data.supplement_id:
-            reference = match["reference"]
-            if not reference:
-                raise ValueError("Workbook mapping requires a direct external cell reference.")
-            store = request.app.state.uploads
-            item = store.get(data.supplement_id, "supplement")
-            source = store.path(item)
-            if workbook_hash(source) != item["sha256"]:
-                raise ValueError("The supplementary workbook changed. Upload a new version.")
-            with closing(load_workbook(source, read_only=True, data_only=True, keep_links=False)) as book:
-                if reference["sheet"] not in book.sheetnames:
-                    raise ValueError(f'The upload is missing the sheet {reference["sheet"]}.')
-                cell = book[reference["sheet"]][reference["cell"]]
-                if cell.value is None or cell.data_type == "e":
-                    raise ValueError("The referenced cell is blank, uncalculated, or contains an Excel error.")
-            resolution = {"kind": "supplement", "upload_id": item["upload_id"],
-                          "filename": item["filename"], "version": item["version"], "sha256": item["sha256"]}
-        elif data.value is not None:
-            if not match["reference"]:
-                raise ValueError("An override requires a direct external cell reference.")
-            if not data.unit:
-                raise ValueError("Enter the unit or type dimensionless.")
-            resolution = {"kind": "override", "value": str(data.value), "unit": data.unit}
+        resolution = resolve_dependency(request, match, data)
         with request.app.state.registry.connect() as connection:
             ensure_table(connection)
             key = (data.template_id, digest, data.sheet, data.cell)
