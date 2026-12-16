@@ -161,6 +161,20 @@ class CodexProvider:
             "Do not cite redaction markers. Do not create prices, infer specifications, or assume missing values."
         ), {"excerpts": extraction_excerpts(evidence)}).model_copy(update={"provider": "codex"})
 
+    def propose_shared_rows(self, model, rows, mappings):
+        return self._ask(model, (
+            "For each RFQ row, propose one supplied calculator or product recipe only if it matches. "
+            "Keep the confirmed mapping if present. Use null for uncertain mappings. Extract dimensions "
+            "for its supplied input targets. Give each input a short exact quote consisting of one numeric "
+            "value and its explicit unit, copied from the description or a dimension cell. Use nearby "
+            "labels to identify what the number means. Omit ranges, ambiguous values and numbers without "
+            "units. If a supplied standard input has no corresponding requirement or conflict in the RFQ, "
+            "include its question ID in use_standard_inputs. Omit it if the RFQ mentions an ambiguous or "
+            "different value. Set use_standard_counts true only for a recipe marked standard and when "
+            "the RFQ gives no different or ambiguous component count. Use empty lists and false otherwise. "
+            "Do not infer component counts, prices, or unstated inputs. Return one entry per row."
+        ), {"rows": rows, "reviewed_mappings": mappings})
+
     def propose_mapping(self, extraction, template_id, workbook_evidence, item_id):
         # Send labels and cell addresses, with no existing workbook values or catalog data.
         item = next((candidate for candidate in extraction.items if candidate.id == item_id), None)

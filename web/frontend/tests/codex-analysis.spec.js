@@ -1,3 +1,4 @@
+import { showLegacyPanels } from "./legacy-panels.js";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -12,11 +13,16 @@ test("Codex saves a synthetic RFQ and proposes a mapping after workbook selectio
   expect(uploaded.status()).toBe(201);
   const rfq = await uploaded.json();
 
+  await showLegacyPanels(page);
   await page.goto("/#ai-analysis");
   const analysis = page.locator("#ai-analysis");
   await analysis.locator("#ai-rfq").selectOption(rfq.upload_id, { timeout: 15_000 });
+  const extractionResponse = page.waitForResponse((response) =>
+    response.url().endsWith(`/api/analysis/rfqs/${rfq.upload_id}/codex`), {timeout: 165_000});
   await analysis.getByRole("button", { name: "Read RFQ with Codex" }).click();
-  await expect(analysis.locator("#ai-status")).toContainText("Saved extraction", { timeout: 165_000 });
+  const extractionResult = await extractionResponse;
+  expect(extractionResult.ok(), await extractionResult.text()).toBe(true);
+  await expect(analysis.locator("#ai-status")).toContainText("Saved extraction");
   await expect(analysis.locator("#ai-extraction")).toContainText("950 mm");
   await expect(analysis.locator("#ai-extraction")).toContainText("line 1");
 
@@ -63,6 +69,7 @@ test("AI costing review resolves missing values and adds their source nodes", as
   const mapping = await proposal.json();
   await page.route("**/codex", (route) => route.fulfill({ json: result }));
   await page.route("**/codex-mapping", (route) => route.fulfill({ json: mapping }));
+  await showLegacyPanels(page);
   await page.goto("/");
   const builder = page.locator("#graph-builder");
   const settings = builder.getByRole("dialog", { name: "Configure RFQ" });
@@ -207,6 +214,7 @@ test("multi-product job assigns workflows and resolves costing inputs inline", a
   } });
   expect(proposal.status(), await proposal.text()).toBe(201);
   await page.route("**/codex-mapping", async (route) => route.fulfill({ json: await proposal.json() }));
+  await showLegacyPanels(page);
   await page.goto("/#ai-analysis");
   await page.locator("#ai-rfq").selectOption(rfq);
   await page.getByRole("button", { name: "Open job for this RFQ" }).click();
@@ -297,6 +305,7 @@ test("Multi-product RFQ uploads a file and opens its job in place", async ({ pag
     });
     await route.fulfill({ response: saved });
   });
+  await showLegacyPanels(page);
   await page.goto("/#ai-analysis");
   const job = page.locator("#rfq-job-review");
   await job.getByRole("button", { name: "Expand Multi-product RFQ" }).click();

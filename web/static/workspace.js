@@ -101,6 +101,11 @@ function showCostingDownload(message, ...actions) {
 
 async function api(path, options) {
   const response = await fetch(path, options);
+  const json = response.headers.get("content-type")?.includes("application/json");
+  if (!json) {
+    if (response.status === 404) throw new Error("This workspace action is unavailable. Restart the local server and reload.");
+    throw new Error(`The workspace returned an unexpected response (${response.status}).`);
+  }
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "The request failed.");
   return data;

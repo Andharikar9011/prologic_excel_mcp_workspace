@@ -7,9 +7,11 @@ from excel.workbook_engine import (
 )
 
 from product_retrieval.mcp_tools import register_catalog_tools
+from web.shared_mcp import register_shared_costing_tools
 
 mcp = FastMCP("Excel Costing and Product Catalog")
 register_catalog_tools(mcp)
+register_shared_costing_tools(mcp)
 
 @mcp.tool()
 def load_workbook_for_calculation(file_path: str) -> dict:

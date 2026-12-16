@@ -517,3 +517,145 @@ def test_process_plan_is_reviewed_versioned_and_bound_to_saved_workflow(tmp_path
             assert reopened["approved"]["version"] == 1
 
     asyncio.run(exercise())
+
+
+def test_spreadsheet_lines_reopen_with_source_evidence(tmp_path, monkeypatch):
+    from excel import workbook_engine
+    from openpyxl import load_workbook
+
+    attempts = []
+
+    def recalculate(session_id, *, checkpoint_cells, dependency_cells):
+        with load_workbook_for_test(session_id) as workbook:
+            assert workbook["Input"]["B1"].value == 8
+            assert workbook["Input"]["C3"].value == "=SUM(C1:C2)"
+        assert checkpoint_cells == {("Input", "C3")}
+        attempts.append(session_id)
+        assert checkpoint_cells <= dependency_cells
+        return {"success": len(attempts) > 1, "error": "Temporary failure", "warnings": [],
+                "checkpoint_results": {"Input": {"C3": {"value": 12, "formula": "=SUM(C1:C2)"}}}}
+
+    def load_workbook_for_test(session_id):
+        from contextlib import closing
+        return closing(load_workbook(workbook_engine._session_path(session_id)))
+
+    monkeypatch.setattr(workbook_engine, "recalculate", recalculate)
+
+    async def exercise():
+        registry = SourceRegistry(tmp_path / "catalog.db", tmp_path / "sources")
+        app = create_app(registry)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            upload = await client.post("/api/uploads", params={"kind": "rfq", "filename": "lines.xlsx"},
+                                       headers={"Content-Type": "application/octet-stream"},
+                                       content=workbook_bytes(2))
+            assert upload.status_code == 201, upload.text
+            rfq = upload.json()["upload_id"]
+            extraction = await client.post(f"/api/analysis/rfqs/{rfq}/extractions", json={
+                "provider": "test", "items": [{"id": "track", "name": "Track",
+                    "citations": [{"location": "Input!A1", "quote": "Track length"}]}],
+            })
+            assert extraction.status_code == 201, extraction.text
+            job = await client.post("/api/rfq-jobs", json={"extraction_id": extraction.json()["extraction_id"]})
+            assert job.status_code == 201, job.text
+            path = f"/api/rfq-jobs/{job.json()['job_id']}"
+            result = await client.post(f"{path}/lines", json={
+                "sheet": "Input", "first_row": 1, "last_row": 2,
+                "description": "A", "quantity": "B",
+            })
+            assert result.status_code == 200, result.text
+            saved = (await client.get(path)).json()["line_import"]
+            assert saved == result.json()
+            first, second = saved["lines"]
+            assert first["quantity"] == "2"
+            assert first["evidence"] == {"A1": "Track length", "B1": "2"}
+            assert second["reason"] == "Confirm the quantity."
+            template = await client.post("/api/uploads", params={"kind": "template", "filename": "cost.xlsx"},
+                                         headers={"Content-Type": "application/octet-stream"},
+                                         content=workbook_bytes(7))
+            template_id = template.json()["upload_id"]
+            mapping_path = f"/api/templates/{template_id}/calculators"
+            empty = (await client.get(mapping_path)).json()
+            mapping = await client.post(mapping_path, json={
+                "template_id": template_id, "template_sha256": empty["template_sha256"],
+                "base_version": 0, "reviewed": True,
+                "calculators": [{"id": "base", "label": "Base", "fields": [
+                    {"label": "Length", "sheet": "Input", "cell": "B1", "role": "input", "unit": "m"},
+                    {"label": "Cost", "sheet": "Input", "cell": "C3", "role": "output", "unit": "INR"},
+                ]}],
+                "products": [{"id": "combined", "label": "Combined",
+                              "components": [{"calculator_id": "base", "count": 1}]}],
+            })
+            assert mapping.status_code == 201, mapping.text
+            endpoint = f"{path}/questionnaire"
+            request = {"template_id": template_id, "mapping_version": 1}
+            preview = (await client.post(endpoint, json=request)).json()
+            def propose_shared_rows(model, rows, mappings):
+                assert rows[0]["description"] == "Track length"
+                assert any(item["mapping"] == "calculator:base" for item in mappings)
+                return model.model_validate({"rows": [
+                    {"row": 1, "mapping": "calculator:base", "inputs": []},
+                ]})
+
+            monkeypatch.setattr(app.state.analysis_provider, "propose_shared_rows", propose_shared_rows)
+            proposal = await client.post(f"{path}/codex-extraction", json=request)
+            assert proposal.status_code == 200, proposal.text
+            assert proposal.json()["suggestions"][0]["option"] == "calculator:base"
+            assert (await client.post(endpoint, json=request)).json() == preview
+
+            save = {**request, "base_version": 0, "context": preview["context"], "answers": [
+                {"question": "mapping", "rows": [1, 2], "choice": "select", "option": "product:combined"},
+                {"question": "base:count", "rows": [1, 2], "choice": "confirm"},
+                {"question": "base:count", "rows": [1], "choice": "enter", "value": "2", "unit": "count"},
+                {"question": "base:Input:B1", "rows": [1, 2], "choice": "keep"},
+                {"question": "base:Input:B1", "rows": [1], "choice": "enter", "value": "8", "unit": "m"},
+            ]}
+            response = await client.post(endpoint, json=save)
+            assert response.status_code == 200, response.text
+            review = response.json()
+            assert review["version"] == 1
+            first, second = review["rows"]
+            assert first["status"] == "ready_for_review" and first["components"][0]["count"] == "2"
+            assert first["components"][0]["inputs"][0]["value"] == "8"
+            assert second["status"] == "needs_answer" and second["pending"][0]["id"] == "quantity"
+            assert "confirmed decisions" in review["codex_prompt"]
+            assert (await client.post(endpoint, json=request)).json() == review
+            assert (await client.post(endpoint, json=save)).status_code == 400
+            run_endpoint = f"{path}/shared-calculation"
+            run = {**request, "context": review["context"], "version": review["version"], "approved": True}
+            assert (await client.post(run_endpoint, json={**run, "approved": False})).status_code == 400
+            failed = await client.post(run_endpoint, json=run)
+            assert failed.status_code == 200, failed.text
+            assert failed.json()["blocked"][0]["components"][0]["error"] == "Temporary failure"
+            completed = await client.post(run_endpoint, json=run)
+            assert completed.status_code == 200, completed.text
+            result = completed.json()
+            assert result["completed"][0]["unit_cost"] == "24"
+            assert result["completed"][0]["lines"][0]["extended_cost"] == "48"
+            assert result["pending"][0]["line"]["row"] == 2
+            repeated = (await client.post(run_endpoint, json=run)).json()
+            assert repeated["completed"] == result["completed"]
+            download = f"{run_endpoint}/{result['result_id']}/download"
+            assert (await client.get(download.removesuffix("/download"))).json() == result
+            artifact = await client.get(download)
+            assert artifact.status_code == 200, artifact.text
+            from contextlib import closing
+            with closing(load_workbook(BytesIO(artifact.content))) as output:
+                assert output["Input"]["C3"].value == "=SUM(C1:C2)"
+                assert output["Input"]["B1"].value == 7
+                finalized = output["Finalized Calculations"]
+                assert finalized["I2"].value == 12 and finalized["K2"].value == 24
+                summary = output["Costing Summary"]
+                assert summary["H2"].value == "='Finalized Calculations'!K2"
+                assert summary["J2"].value == "=E2*H2"
+                assert summary["K3"].value == "Unresolved" and summary["J3"].value is None
+                assert summary["J4"].value.startswith("=SUMIF(")
+                audit = dict(output["Costing Audit"].values)
+                assert audit["Codex prompt (part 1)"].startswith("Review the following job data")
+            save["base_version"] = 1
+            assert (await client.post(endpoint, json=save)).status_code == 200
+            assert (await client.get(download)).status_code == 400
+            assert len(attempts) == 2 and attempts[0] != attempts[1]
+
+
+
+    asyncio.run(exercise())

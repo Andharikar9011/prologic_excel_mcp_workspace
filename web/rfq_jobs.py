@@ -7,12 +7,13 @@ from uuid import uuid4
 from pydantic import Field
 from starlette.responses import JSONResponse
 
-from rfq_analysis.contracts import Extraction, Record, RecordId
+from rfq_analysis.contracts import Evidence, Extraction, Record, RecordId
 
 from .catalogs import catalog_action
 from .graphs import Graph, build_plan, get_graph
 from .mappings import template
-from .rfq_analysis import create_schema as ensure_extractions, find_extraction, rfq_source
+from .rfq_lines import LineLayout, read_lines
+from .rfq_analysis import create_schema as ensure_extractions, find_extraction, rfq_source, store_extraction
 
 
 class NewJob(Record):
@@ -26,6 +27,12 @@ class Assignment(Record):
 
 def ensure_jobs(connection):
     ensure_extractions(connection)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS rfq_job_lines (
+            job_id TEXT PRIMARY KEY REFERENCES rfq_jobs,
+            payload TEXT NOT NULL
+        )
+    """)
     connection.execute("""
         CREATE TABLE IF NOT EXISTS rfq_jobs (
             job_id TEXT PRIMARY KEY,
@@ -91,7 +98,11 @@ def job_details(connection, row):
         products.append(product)
     completed = sum(product["status"] == "completed" for product in products)
     status = "completed" if completed == len(products) else "partially_costed" if completed else "pending"
-    return {**{key: row[key] for key in row.keys() if key != "payload"}, "items": products, "status": status}
+    saved_lines = connection.execute(
+        "SELECT payload FROM rfq_job_lines WHERE job_id = ?", (row["job_id"],)
+    ).fetchone()
+    return {"line_import": json.loads(saved_lines["payload"]) if saved_lines else None,
+            **{key: row[key] for key in row.keys() if key != "payload"}, "items": products, "status": status}
 
 
 async def create_job(request):
@@ -207,3 +218,61 @@ def assigned_product(request, job_id, item_id):
     if workflow_assignment(request, saved["workflow_id"], job["rfq_id"]) != saved:
         raise ValueError("The product workflow or workbook changed. Confirm the assignment again.")
     return job, saved
+
+
+async def import_job_lines(request):
+    def save(layout):
+        job_id = request.path_params["job_id"]
+        with request.app.state.registry.connect() as connection:
+            ensure_jobs(connection)
+            job = job_record(connection, job_id)
+            source, path = rfq_source(request, job["rfq_id"])
+            if source["sha256"] != job["source_sha256"]:
+                raise ValueError("Open a job for the current RFQ version.")
+            lines = read_lines(path, layout)
+            rfq_source(request, job["rfq_id"])
+            if not lines:
+                raise ValueError("The selected range contains no RFQ lines.")
+            payload = {"filename": source["filename"], "source_sha256": source["sha256"],
+                       "layout": layout.model_dump(mode="json"), "lines": lines}
+            connection.execute("""
+                INSERT INTO rfq_job_lines (job_id, payload) VALUES (?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET payload = excluded.payload
+            """, (job_id, json.dumps(payload, ensure_ascii=False)))
+            return payload
+
+    return await catalog_action(request, LineLayout, save)
+
+
+class SpreadsheetJob(Record):
+    rfq_id: RecordId
+    layout: LineLayout
+
+
+async def create_spreadsheet_job(request):
+    def save(data):
+        source, path = rfq_source(request, data.rfq_id)
+        lines = read_lines(path, data.layout)
+        first = next((line for line in lines if line["description"] and line["status"] != "heading"), None)
+        if first is None:
+            raise ValueError("Select a range with at least one described product.")
+        location = f'{first["sheet"]}!{data.layout.description}{first["row"]}'
+        quote = first["description"].strip()[:200]
+        extraction = store_extraction(request, data.rfq_id, Extraction.model_validate({
+            "provider": "spreadsheet-line-import",
+            "items": [{"id": "spreadsheet-lines", "name": "Spreadsheet costing lines",
+                       "citations": [{"location": location, "quote": quote}]}],
+        }), evidence=[Evidence(location=location, text=first["description"][:30000])],
+            source_sha256=source["sha256"])
+        job_id = uuid4().hex
+        imported = {"filename": source["filename"], "source_sha256": source["sha256"],
+                    "layout": data.layout.model_dump(mode="json"), "lines": lines}
+        with request.app.state.registry.connect() as connection:
+            ensure_jobs(connection)
+            connection.execute("INSERT INTO rfq_jobs (job_id, extraction_id, created_at) VALUES (?, ?, ?)",
+                               (job_id, extraction["extraction_id"], datetime.now(timezone.utc).isoformat()))
+            connection.execute("INSERT INTO rfq_job_lines (job_id, payload) VALUES (?, ?)",
+                               (job_id, json.dumps(imported, ensure_ascii=False)))
+            return {"job_id": job_id, "rfq_id": data.rfq_id, "line_import": imported}
+
+    return await catalog_action(request, SpreadsheetJob, save, 201)

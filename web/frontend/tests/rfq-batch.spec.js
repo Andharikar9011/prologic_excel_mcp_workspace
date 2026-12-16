@@ -1,3 +1,4 @@
+import { showLegacyPanels } from "./legacy-panels.js";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -72,6 +73,7 @@ test("one RFQ calculates two workbooks, retries one product, and downloads the R
   }
 
   await page.route("**/codex-mapping", (route) => route.fulfill({ json: proposals.get(route.request().postDataJSON().item_id) }));
+  await showLegacyPanels(page);
   await page.goto("/#ai-analysis");
   await page.locator("#ai-rfq").selectOption(rfq);
   await page.getByRole("button", { name: "Open job for this RFQ" }).click();

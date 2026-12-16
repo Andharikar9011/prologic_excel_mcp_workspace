@@ -28,3 +28,9 @@ You are operating the Slat Conveyor Excel Calculation MCP POC.
 ## Catalog retrieval
 
 Register catalogs manually with `register_data_source`. Use `preview_data_source` to inspect sheet mappings before registration and `refresh_data_source` after an approved file update. `search_products` searches all registered catalogs by default. Use `get_product_price` on the selected record ID and show the human the amount, raw price, currency, unit and source citation. Obtain approval of the exact record and approved workbook mapping before entering a rate. A null price or missing currency must be resolved with the human.
+
+## Shared costing workbook
+
+Set up the uploaded files and calculator mappings in the local costing workspace. Use `list_shared_costing_jobs` to find the job and `review_shared_costing` with its workbook ID and saved mapping version. The review supplies the unanswered questions and prompt instructions.
+
+Use `save_shared_costing_answers` with the exact context and base version and the complete answer set. Use `calculate_shared_costing` with the saved review version. Both tools require the MCP client to show an operator confirmation. If confirmation is unavailable, complete the action in the browser. Use `get_shared_costing_status` with the returned result ID to inspect completed and unresolved rows, and `export_shared_costing_workbook` to save one Excel file under the local workbooks directory.

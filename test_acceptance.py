@@ -596,3 +596,152 @@ def test_rfq_job_calculates_selected_products_and_retries_one(tmp_path, monkeypa
                         book.close()
 
     asyncio.run(exercise())
+
+
+def test_comau_shared_workbook_acceptance(tmp_path, monkeypatch):
+    """Verify reviewed reference cases without making business decisions for other lines."""
+    names = ("COSTING_COMAU_RFQ", "COSTING_COMAU_TEMPLATE")
+    if not all(os.environ.get(name) for name in names):
+        pytest.skip("Set COSTING_COMAU_RFQ and COSTING_COMAU_TEMPLATE to run the Comau workbook check.")
+    rfq_file, source = (Path(os.environ[name]) for name in names)
+    original_hashes = [workbook_hash(path) for path in (rfq_file, source)]
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(workbook_engine, "SESSION_DIR", sessions)
+    app = create_app(SourceRegistry(tmp_path / "catalog.db", tmp_path / "sources"))
+
+    benchmarks = [
+        ("1.2", [7], "198816.493524"),
+        ("1.5", [28], "207952.667048"),
+        ("2", [9, 19, 37, 42], "210025.067048"),
+        ("3", [31], "224062.600572"),
+        ("5.2", [10, 15, 23, 29, 35, 40, 47, 52], "254966.62762"),
+    ]
+    turn_tables = [("90", [18, 24, 30, 43], "786255.52762"), ("180", [8], "812177.02762")]
+
+    async def exercise():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            async def post(path, data, status=200):
+                response = await client.post(path, json=data)
+                assert response.status_code == status, response.text
+                return response.json()
+
+            async def upload(kind, file):
+                response = await client.post("/api/uploads", params={"kind": kind, "filename": file.name},
+                                             headers={"Content-Type": "application/octet-stream"},
+                                             content=file.read_bytes())
+                assert response.status_code == 201, response.text
+                return response.json()["upload_id"]
+
+            rfq_id = await upload("rfq", rfq_file)
+            template_id = await upload("template", source)
+            job = await post("/api/rfq-jobs/from-spreadsheet", {"rfq_id": rfq_id, "layout": {
+                "sheet": "Tool_List", "first_row": 5, "last_row": 55, "description": "D", "quantity": "E",
+                "heading_rows": [5, 13, 21, 26, 33, 39, 45, 50],
+            }}, 201)
+            base = f'/api/rfq-jobs/{job["job_id"]}'
+            mapping_path = f"/api/templates/{template_id}/calculators"
+
+            def field(sheet, cell, label, unit, role="input"):
+                return {"sheet": sheet, "cell": cell, "label": label, "role": role, "unit": unit}
+
+            # The reference values compare raw workbook amounts. Currency is not inferred.
+            await post(mapping_path, {"template_id": template_id, "template_sha256": original_hashes[1],
+                "base_version": 0, "reviewed": True, "calculators": [
+                    {"id": "prb", "label": "PRB", "fields": [
+                        field("PRB", "D5", "Length", "m"), field("PRB", "D6", "Width", "mm"),
+                        field("PRB", "E16", "Unit cost", "workbook cost unit", "output"),
+                    ]},
+                    {"id": "tt", "label": "Turn table", "fields": [
+                        field("TT cost", "D5", "Radius", "m"), field("TT cost", "D6", "Angle", "degrees"),
+                        field("TT cost", "E16", "Unit cost", "workbook cost unit", "output"),
+                    ]},
+                ], "products": [{"id": "tt-prb", "label": "Turn table plus PRB", "components": [
+                    {"calculator_id": "tt", "count": 1}, {"calculator_id": "prb", "count": 1},
+                ]}]}, 201)
+
+            review_request = {"template_id": template_id, "mapping_version": 1}
+            initial = await post(f"{base}/questionnaire", review_request)
+            answers = []
+
+            def answer(question, rows, choice, **values):
+                answers.append({"question": question, "rows": rows, "choice": choice, **values})
+
+            for length, rows, _ in benchmarks:
+                answer("mapping", rows, "select", option="calculator:prb")
+                answer("prb:PRB:D5", rows, "enter", value=length, unit="m")
+                answer("prb:PRB:D6", rows, "enter", value="1300", unit="mm")
+            for angle, rows, _ in turn_tables:
+                answer("mapping", rows, "select", option="product:tt-prb")
+                answer("tt:count", rows, "confirm")
+                answer("prb:count", rows, "confirm")
+                answer("tt:TT cost:D5", rows, "keep")
+                answer("tt:TT cost:D6", rows, "enter", value=angle, unit="degrees")
+                answer("prb:PRB:D5", rows, "enter", value="5.2", unit="m")
+                answer("prb:PRB:D6", rows, "enter", value="1300", unit="mm")
+
+            review = await post(f"{base}/questionnaire", {**review_request, "base_version": 0,
+                "context": initial["context"], "answers": answers})
+            result = await post(f"{base}/shared-calculation", {**review_request,
+                "context": review["context"], "version": review["version"], "approved": True})
+            assert result["blocked"] == []
+            assert len(result["completed"]) == 7
+            assert len(result["pending"]) == 23
+            lookups = {line["row"]: group for group in result["completed"] for line in group["lines"]}
+            for _, rows, expected in benchmarks + turn_tables:
+                for row in rows:
+                    group = lookups[row]
+                    assert float(group["unit_cost"]) == pytest.approx(float(expected), abs=1e-6, rel=0)
+                    assert [line["row"] for line in group["lines"]] == rows
+            assert sum(int(line["quantity"]) for line in lookups[10]["lines"]) == 132
+            from decimal import Decimal
+            totals = [Decimal(line["extended_cost"]) for group in result["completed"] for line in group["lines"]]
+            assert float(sum(totals)) == pytest.approx(43278873.458996, abs=1e-6, rel=0)
+
+            export = await client.get(f'{base}/shared-calculation/{result["result_id"]}/download')
+            assert export.status_code == 200, export.text
+            from contextlib import closing
+            with closing(load_workbook(BytesIO(export.content))) as book:
+                assert book["PRB"]["E16"].value == "=G48"
+                assert book["Costing Summary"].max_row == 54  # 51 RFQ lines, header, subtotal, exclusions.
+                sheet = book["Costing Summary"]
+                assert sheet["K3"].value == "Unresolved"  # RFQ row 6
+                assert sheet["J7"].value == "=E7*H7"  # RFQ row 10
+                assert sheet["G7"].hyperlink.location.startswith("'Finalized Calculations'!")
+                assert "23" in sheet["D54"].value
+                assert any("external workbook reference" in str(row[1]) for row in book["Costing Audit"].values)
+
+    asyncio.run(exercise())
+    assert [workbook_hash(path) for path in (rfq_file, source)] == original_hashes
+
+
+def test_shared_checkpoint_reports_unrelated_errors_and_preserves_formulas(tmp_path, monkeypatch):
+    from web.shared_calculation import run_component
+
+    sessions = tmp_path / "sessions"
+    sessions.mkdir()
+    monkeypatch.setattr(workbook_engine, "SESSION_DIR", sessions)
+    source = tmp_path / "formula-check.xlsx"
+    book = Workbook()
+    sheet = book.active
+    sheet["A1"] = 2
+    sheet["B1"] = "=A1*3"
+    sheet["C1"] = "=#REF!"
+    sheet["D1"] = "=C1+1"
+    book.save(source)
+    book.close()
+    digest = workbook_hash(source)
+
+    def configuration(cell):
+        return {"instructions_id": None,
+                "outputs": [{"sheet": "Sheet", "cell": cell, "unit": "test"}],
+                "inputs": [{"field": {"sheet": "Sheet", "cell": "A1"},
+                            "decision": "enter", "value": "5"}]}
+
+    result = run_component(source, digest, configuration("B1"))
+    assert result["unit_cost"] == "15"
+    assert {entry["cell"] for entry in result["other_formula_errors"]} >= {"C1", "D1"}
+    with pytest.raises(ValueError, match="broken reference"):
+        run_component(source, digest, configuration("D1"))
+    assert workbook_hash(source) == digest
+    assert not list(sessions.iterdir())

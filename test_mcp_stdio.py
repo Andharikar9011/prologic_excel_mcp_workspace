@@ -4,7 +4,10 @@ from pathlib import Path
 import sys
 
 from fastmcp import Client
+from fastmcp.client.elicitation import ElicitResult
 from fastmcp.client.transports import StdioTransport
+from fastmcp.exceptions import ToolError
+import pytest
 
 from test_registry import SAMPLE
 
@@ -18,7 +21,16 @@ def test_shared_stdio_server(tmp_path):
             env={"PYTHONPATH": os.environ.get("PYTHONPATH", ""), "EXCEL_CATALOG_DB": str(tmp_path / "catalog.db")},
             keep_alive=False,
         )
-        async with Client(transport, timeout=15, init_timeout=15) as client:
+        confirmations = []
+
+        async def handle_confirmation(message, response_type, params, context):
+            confirmations.append(message)
+            if len(confirmations) == 1:
+                return ElicitResult(action="decline")
+            return ElicitResult(action="accept", content={"value": True})
+
+        async with Client(transport, timeout=15, init_timeout=15,
+                          elicitation_handler=handle_confirmation) as client:
             names = {tool.name for tool in await client.list_tools()}
             assert {
                 "load_workbook_for_calculation", "analyze_workbook", "explain_formula",
@@ -26,7 +38,18 @@ def test_shared_stdio_server(tmp_path):
                 "export_calculated_workbook", "register_data_source", "list_data_sources",
                 "describe_data_source", "refresh_data_source", "search_products",
                 "get_product_details", "compare_products", "get_product_price",
+                "list_shared_costing_jobs", "review_shared_costing", "save_shared_costing_answers",
+                "calculate_shared_costing", "get_shared_costing_status", "export_shared_costing_workbook",
             } <= names
+            jobs = await client.call_tool("list_shared_costing_jobs", {})
+            assert jobs.data == {"jobs": []}
+            proposal = {"job_id": "fixture", "template_id": "fixture", "mapping_version": 1,
+                        "review_context": "unused", "base_version": 0, "answers": []}
+            with pytest.raises(ToolError, match="operator did not approve"):
+                await client.call_tool("save_shared_costing_answers", proposal)
+            with pytest.raises(ToolError, match="Choose an uploaded file"):
+                await client.call_tool("save_shared_costing_answers", proposal)
+            assert len(confirmations) == 2
             registered = await client.call_tool("register_data_source", {"metadata": {
                 "source_id": "electrical", "name": "Electrical", "file_path": SAMPLE.name,
             }})

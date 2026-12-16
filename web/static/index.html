@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Excel Costing Workspace</title>
   <link rel="stylesheet" href="/static/workspace.css?v=rfq-results-1">
-  <script src="/static/workspace.js?v=costing-steps-1" defer></script>
+  <script src="/static/workspace.js?v=workspace-response-2" defer></script>
   <link rel="stylesheet" href="/static/builder/builder.css?v=workspace-order-1">
   <script type="module" src="/static/builder/builder.js?v=process-plan-1"></script>
   <script src="/static/ai_analysis.js?v=rfq-results-1" defer></script>
@@ -17,6 +17,7 @@
   <script src="/static/rfq_job_batch.js?v=costing-steps-1" defer></script>
   <script src="/static/process_plan.js?v=process-plan-1" defer></script>
   <script src="/static/rfq_jobs.js?v=costing-steps-1" defer></script>
+  <script src="/static/shared_costing.js?v=auto-fill-approval-1" defer></script>
 </head>
 <body>
   <header class="workspace-bar">
@@ -65,7 +66,11 @@
           <summary>Extracted requirements and sources</summary>
           <div id="ai-extraction"></div>
         </details>
-        <section class="panel subsection" id="rfq-job-review">
+        <details class="costing-details" id="shared-costing">
+          <summary>Cost multiple products in one workbook</summary>
+          <div id="shared-costing-controls"></div>
+        </details>
+        <section class="panel subsection" id="rfq-job-review" style="display: none;">
           <h3>Multi-product RFQ</h3>
           <div class="form-grid">
             <input type="file" id="job-rfq-file" aria-label="RFQ file" hidden>

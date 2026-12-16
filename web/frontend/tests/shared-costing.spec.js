@@ -1,0 +1,125 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+
+const python = process.env.COSTING_PYTHON || fileURLToPath(new URL("../../../.venv/bin/python", import.meta.url));
+
+function workbook(kind) {
+  return execFileSync(python, ["-c", `
+from io import BytesIO
+import sys
+from openpyxl import Workbook
+book = Workbook()
+sheet = book.active
+if sys.argv[1] == "rfq":
+    sheet.title = "Tool list"
+    sheet.append(["Product", "Quantity"])
+    sheet.append(["PRB", 3])
+    sheet.append([" PRB ", 5])
+    sheet.append(["Unknown part", 1])
+    other = book.create_sheet("Notes")
+    other["B3"] = "Item description"
+    other["D3"] = "Required quantity"
+    other["E3"] = "UOM"
+    other["F3"] = "Length (mm)"
+    other["B4"] = "Sample note item"
+    other["D4"] = 1
+else:
+    sheet.title = "Calculator"
+    sheet.append([2, "=A1*10"])
+out = BytesIO()
+book.save(out)
+sys.stdout.buffer.write(out.getvalue())
+`, kind]);
+}
+
+test("shared costing imports two spreadsheets, copies matching answers, allows an override and downloads an Excel summary", async ({page}) => {
+  await page.goto("/#ai-analysis");
+  const flow = page.locator("#shared-costing");
+  await flow.locator(":scope > summary").click();
+  await flow.getByLabel("Upload spreadsheet RFQ", {exact: true}).setInputFiles({
+    name: "shared-demo-rfq.xlsx", mimeType: "application/octet-stream", buffer: workbook("rfq"),
+  });
+  await expect(flow.getByRole("status")).toContainText("Uploaded and selected shared-demo-rfq.xlsx");
+  await flow.getByLabel("Upload shared costing workbook", {exact: true}).setInputFiles({
+    name: "shared-demo-cost.xlsx", mimeType: "application/octet-stream", buffer: workbook("cost"),
+  });
+  await expect(flow.getByRole("status")).toContainText("Uploaded and selected shared-demo-cost.xlsx");
+  const rfqSheet = flow.getByRole("combobox", {name: "RFQ sheet", exact: true});
+  await expect(rfqSheet.getByRole("option")).toHaveText(["Choose a worksheet", "Tool list", "Notes"]);
+  await rfqSheet.selectOption("Notes");
+  await expect(flow.getByText("Rows 4–4 · Description B · Quantity D · Unit E")).toBeVisible();
+  await rfqSheet.selectOption("Tool list");
+  await expect(flow.getByText("Rows 2–4 · Description A · Quantity B")).toBeVisible();
+  await expect(flow.getByLabel("Last item row")).toBeHidden();
+  await flow.getByText("Edit import settings", {exact: true}).click();
+  await expect(flow.getByLabel("Last item row")).toHaveValue("4");
+  await flow.getByLabel("Last item row").fill("3");
+  await expect(flow.getByText("Rows 2–3 · Description A · Quantity B")).toBeVisible();
+  await flow.getByLabel("Last item row").fill("4");
+  await flow.getByText("Edit import settings", {exact: true}).click();
+  await flow.getByRole("button", {name: "Import RFQ lines"}).click();
+  await expect(flow.getByRole("status")).toContainText("3 imported rows");
+
+  await flow.getByText("Manual review and calculator setup", {exact: true}).click();
+  await flow.getByRole("button", {name: "Load workbook calculators"}).click();
+  await flow.getByRole("button", {name: "Add calculator", exact: true}).click();
+  await flow.getByLabel("Calculator ID", {exact: true}).fill("prb");
+  await flow.getByLabel("Calculator name", {exact: true}).fill("PRB");
+  await flow.getByLabel("Value name", {exact: true}).nth(0).fill("Length");
+  await flow.getByLabel("Excel cell", {exact: true}).nth(0).fill("A1");
+  await flow.getByLabel("Unit or currency", {exact: true}).nth(0).fill("m");
+  await flow.getByLabel("Value name", {exact: true}).nth(1).fill("Unit cost");
+  await flow.getByLabel("Excel cell", {exact: true}).nth(1).fill("B1");
+  await flow.getByLabel("Unit or currency", {exact: true}).nth(1).fill("INR");
+  await flow.getByRole("button", {name: "Save reviewed calculators"}).click();
+  await expect(flow.getByRole("status")).toContainText("Saved calculator mapping version 1");
+
+  await page.route("**/codex-extraction", async (route) => {
+    const input = route.request().postDataJSON();
+    const review = await page.request.post(route.request().url().replace("/codex-extraction", "/questionnaire"), {data: input});
+    const {context, version} = await review.json();
+    await route.fulfill({json: {context, base_version: version, suggestions: [
+      {question: "mapping", rows: [2], choice: "select", option: "calculator:prb", note: "Codex proposed PRB."},
+      {question: "prb:Calculator:A1", rows: [2], choice: "keep", note: "Saved standard workbook value."},
+    ]}});
+  });
+  await flow.getByRole("button", {name: "Fill RFQ values with Codex"}).click();
+  await expect(flow.getByText("Review filled.")).toBeVisible();
+
+  const row = flow.locator("details").filter({has: page.locator("summary").filter({hasText: "Row 2 · PRB"})}).last();
+  await expect(flow.getByText("1 rows ready · 2 rows need answers")).toBeVisible();
+  await row.locator("summary").click();
+  await row.getByRole("button", {name: "Fill answers in 1 matching row"}).click();
+  await expect(flow.getByText("2 rows ready · 1 rows need answers")).toBeVisible();
+  const second = flow.locator("details").filter({has: page.locator("summary").filter({hasText: /^Row 3/})}).last();
+  await second.locator("summary").click();
+  await second.getByRole("button", {name: "Change answer"}).last().click();
+  await expect(flow.getByText("1 rows ready · 2 rows need answers")).toBeVisible();
+  await second.locator("summary").click();
+  await second.getByRole("combobox", {name: "Answer", exact: true}).selectOption("enter");
+  await second.getByLabel("Value (m)", {exact: true}).fill("3");
+  await second.getByRole("button", {name: "Save answer"}).click();
+  await expect(flow.getByText("2 rows ready · 1 rows need answers")).toBeVisible();
+  await flow.getByRole("button", {name: "Approve and calculate ready rows"}).click();
+  await expect(flow.getByRole("status")).toContainText("2 calculated · 0 blocked · 1 pending");
+  const download = page.waitForEvent("download");
+  await flow.getByRole("link", {name: "Download shared costing workbook"}).click();
+  const artifact = await download;
+  expect(artifact.suggestedFilename()).toMatch(/^Costing-.*\.xlsx$/);
+  execFileSync(python, ["-c", `
+import sys
+from io import BytesIO
+from pathlib import Path
+from openpyxl import load_workbook
+book = load_workbook(BytesIO(Path(sys.argv[1]).read_bytes()))
+assert book["Finalized Calculations"]["K2"].value == 20
+assert book["Costing Summary"]["J2"].value == "=E2*H2"
+assert book["Finalized Calculations"]["K3"].value == 30
+assert book["Costing Summary"]["E2"].value == 3
+assert book["Costing Summary"]["E3"].value == 5
+assert book["Costing Summary"]["J3"].value == "=E3*H3"
+assert book["Costing Summary"]["K4"].value == "Unresolved"
+assert book["Calculator"]["B1"].value == "=A1*10"
+`, await artifact.path()]);
+});

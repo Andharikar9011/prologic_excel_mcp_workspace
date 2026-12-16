@@ -152,7 +152,7 @@ def update_cells(session_id: str, sheet_name: str, updates: dict[str, Any]) -> d
     return {"session_id": session_id, "sheet": sheet_name, "updated": changed}
 
 
-def recalculate(session_id: str, *, checkpoint_cells=None) -> dict[str, Any]:
+def recalculate(session_id: str, *, checkpoint_cells=None, dependency_cells=None) -> dict[str, Any]:
     path = _session_path(session_id)
     if not path.exists():
         raise FileNotFoundError(f"Unknown session: {session_id}")
@@ -182,12 +182,13 @@ def recalculate(session_id: str, *, checkpoint_cells=None) -> dict[str, Any]:
         try:
             original_formulas = _workbook_formulas(path)
             formulas = _workbook_formulas(recalculated)
-            if formulas.keys() != original_formulas.keys() or any(
-                formula != original_formulas[cell]
-                and _normalize_external_index(formula) != _normalize_external_index(original_formulas[cell])
-                for cell, formula in formulas.items()
-            ):
-                return {"success": False, "error": "Recalculation changed workbook formulas."}
+            compared = formulas.keys() | original_formulas.keys() if dependency_cells is None else dependency_cells
+            changed = [cell for cell in sorted(compared) if
+                       _normalize_external_index(formulas.get(cell, "")) !=
+                       _normalize_external_index(original_formulas.get(cell, ""))]
+            if changed:
+                sheet, address = changed[0]
+                return {"success": False, "error": f"Recalculation changed workbook formulas at {sheet}!{address}."}
 
             with closing(load_workbook(recalculated, read_only=True, data_only=True)) as values:
                 errors = [
@@ -195,24 +196,39 @@ def recalculate(session_id: str, *, checkpoint_cells=None) -> dict[str, Any]:
                     for sheet in values for row in sheet.iter_rows() for cell in row
                     if cell.data_type == "e"
                 ]
+                checkpoint_results = {}
+                if dependency_cells is not None:
+                    for sheet, cell in checkpoint_cells:
+                        checkpoint_results.setdefault(sheet, {})[cell] = {
+                            "value": values[sheet][cell].value,
+                            "formula": original_formulas.get((sheet, cell)),
+                        }
             external = [
                 {"sheet": sheet, "cell": cell, "formula": formula}
                 for (sheet, cell), formula in formulas.items() if EXTERNAL_REF_RE.search(formula)
             ]
             warnings = ["External workbook references require human verification."] if external else []
-            blocking_errors = errors if checkpoint_cells is None else [
-                error for error in errors if (error["sheet"], error["cell"]) in checkpoint_cells
+            error_scope = dependency_cells if dependency_cells is not None else checkpoint_cells
+            blocking_errors = errors if error_scope is None else [
+                error for error in errors if (error["sheet"], error["cell"]) in error_scope
             ]
             if blocking_errors:
                 return {"success": False, "error": "Recalculation produced Excel errors.",
                         "formula_errors": blocking_errors, "external_references": external, "warnings": warnings}
-            recalculated.replace(path)
+            if dependency_cells is None:
+                recalculated.replace(path)
+            elif any(formulas.get(cell) != original_formulas.get(cell)
+                     for cell in formulas.keys() | original_formulas.keys()):
+                warnings.append("LibreOffice changed formulas outside the reviewed calculation. "
+                                "The converted workbook was discarded.")
         except Exception as exc:
             return {"success": False, "error": f"Could not validate recalculated workbook: {exc}"}
     return {
         "success": True, "session_id": session_id, "working_file": str(path),
         "stdout": result.stdout.strip(), "stderr": result.stderr.strip(),
         "formula_errors": [], "external_references": external, "warnings": warnings,
+        "other_formula_errors": errors if checkpoint_cells is not None else [],
+        **({"checkpoint_results": checkpoint_results} if dependency_cells is not None else {}),
     }
 
 

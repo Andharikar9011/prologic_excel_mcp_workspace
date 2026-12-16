@@ -26,13 +26,18 @@ from .codex_login import CodexLogin, codex_login
 from .dependencies import load_dependencies, save_dependency
 from .exports import download_run, run_history
 from .graphs import list_graphs, load_graph, save_graph, validate_graph
+from .calculator_mappings import get_calculator_set, save_calculator_set
 from .mappings import mapping_draft, save_mapping_draft
 from .process_plans import load_process_plan, propose_process_plan, save_process_plan
 from .prices import load_price_approvals, save_price_approval
 from .rfq import extract_rfq
 from .rfq_batch import calculate_batch, download_job, retry_product, review_product
-from .rfq_jobs import assign_workflow, create_job, list_jobs, load_job
-from .rfq_analysis import get_evidence, get_extraction, get_mapping, list_extractions, list_mappings, save_extraction, save_mapping, save_mapping_batch, workbook_coordinates
+from .shared_codex import extract_shared_costing
+from .shared_export import download_shared_workbook, shared_workbook_status
+from .shared_calculation import calculate_shared_workbook
+from .costing_questions import review_costing_questions
+from .rfq_jobs import assign_workflow, create_job, create_spreadsheet_job, import_job_lines, list_jobs, load_job
+from .rfq_analysis import get_evidence, get_extraction, get_mapping, list_extractions, list_mappings, save_extraction, save_mapping, save_mapping_batch, workbook_coordinates, rfq_worksheets
 from .rfq_edits import download_rfq, save_rfq_edits
 from .runs import approve_run, preview_run, run_status
 from .uploads import FORMATS, MAX_BYTES, UploadConflict, UploadStore, upload_filename
@@ -127,6 +132,8 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/catalogs/refresh", catalog_refresh, methods=["POST"]),
         Route("/api/catalogs/search", catalog_search),
         Route("/api/mappings/draft", mapping_draft),
+        Route("/api/templates/{template_id}/calculators", get_calculator_set),
+        Route("/api/templates/{template_id}/calculators", save_calculator_set, methods=["POST"]),
         Route("/api/mappings/draft", save_mapping_draft, methods=["POST"]),
         Route("/api/mappings/dependencies", load_dependencies),
         Route("/api/mappings/dependencies", save_dependency, methods=["POST"]),
@@ -145,7 +152,14 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/runs/{run_id:int}/resume", resume_calculation, methods=["POST"]),
         Route("/api/rfq-jobs", list_jobs),
         Route("/api/rfq-jobs", create_job, methods=["POST"]),
+        Route("/api/rfq-jobs/from-spreadsheet", create_spreadsheet_job, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}", load_job),
+        Route("/api/rfq-jobs/{job_id}/shared-calculation/{result_id}", shared_workbook_status),
+        Route("/api/rfq-jobs/{job_id}/shared-calculation/{result_id}/download", download_shared_workbook),
+        Route("/api/rfq-jobs/{job_id}/shared-calculation", calculate_shared_workbook, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/codex-extraction", extract_shared_costing, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/questionnaire", review_costing_questions, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/lines", import_job_lines, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}/review", review_product, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}/calculate", calculate_batch, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}/download", download_job),
@@ -159,6 +173,7 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/workflows/{workflow_id}/process-plan", save_process_plan, methods=["POST"]),
         Route("/api/workflows/{workflow_id}/process-plan/propose", propose_process_plan, methods=["POST"]),
         Route("/api/analysis/rfqs/{rfq_id}/evidence", get_evidence),
+        Route("/api/analysis/rfqs/{rfq_id}/worksheets", rfq_worksheets),
         Route("/api/analysis/rfqs/{rfq_id}/extractions", list_extractions),
         Route("/api/analysis/rfqs/{rfq_id}/extractions", save_extraction, methods=["POST"]),
         Route("/api/analysis/extractions/{extraction_id:int}", get_extraction),

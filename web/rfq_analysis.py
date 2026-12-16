@@ -14,12 +14,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from product_retrieval.registry import workbook_hash
+from product_retrieval.spreadsheets import open_spreadsheet
 from rfq_analysis.contracts import Extraction, Record, ReviewedMappingProposal, exact_conversion
 from rfq_analysis.evidence import read_evidence, verify_citations
 from rfq_analysis.formulas import formula_source
 
 from .catalogs import catalog_action
 from .mappings import template
+from .rfq_lines import suggest_line_layout
 
 
 def create_schema(connection):
@@ -55,6 +57,24 @@ def rfq_source(request, rfq_id):
     if workbook_hash(path) != item["sha256"]:
         raise ValueError("The RFQ changed. Upload a new version before analysis.")
     return item, path
+
+
+def rfq_worksheets(request: Request):
+    try:
+        item, path = rfq_source(request, request.path_params["rfq_id"])
+        with open_spreadsheet(path) as workbook:
+            worksheets = [sheet.title for sheet in workbook.worksheets]
+            selected = request.query_params.get("sheet")
+            if selected is not None and selected not in worksheets:
+                raise ValueError("Choose a worksheet in the RFQ.")
+            layout = suggest_line_layout(workbook[selected]) if selected is not None else None
+        if workbook_hash(path) != item["sha256"]:
+            raise ValueError("The RFQ changed while reading its worksheets.")
+        return JSONResponse({"worksheets": worksheets, "layout": layout})
+    except (BadZipFile, SyntaxError):
+        return JSONResponse({"error": "The RFQ workbook could not be read."}, status_code=400)
+    except (ValueError, OSError) as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 def get_evidence(request: Request):

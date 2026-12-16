@@ -1,3 +1,4 @@
+import { showLegacyPanels } from "./legacy-panels.js";
 import { expect, test } from "@playwright/test";
 import { open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -7,6 +8,7 @@ const demo = (suffix) => fileURLToPath(new URL(
 ));
 
 test("the visual workflow calculates two RFQs and exports both results", async ({ page, request }, testInfo) => {
+  await showLegacyPanels(page);
   await page.goto("/");
   const builder = page.locator("#graph-builder");
   const rfqNode = builder.locator('.react-flow__node[data-id="rfq"]');
@@ -163,6 +165,7 @@ test("the visual workflow calculates two RFQs and exports both results", async (
 test("workspace keeps design, review, and maintenance in order on one page", async ({ page }) => {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    await showLegacyPanels(page);
     await page.goto("/");
     const sections = await page.locator("main > #workflow, main > #ai-analysis, main > #rfq-review, main > #maintenance")
       .evaluateAll((items) => items.map((item) => item.id));
@@ -195,6 +198,7 @@ test("workspace keeps design, review, and maintenance in order on one page", asy
 
 
 test("designer saves and reopens a reusable workflow before attaching an RFQ", async ({ page }) => {
+  await showLegacyPanels(page);
   await page.goto("/");
   const builder = page.locator("#graph-builder");
   await builder.getByLabel("Workflow name").fill("Reusable conveyor design");
@@ -224,6 +228,7 @@ test("workflow designer saves and reopens a process plan with its instructions",
   } });
   expect(response.status()).toBe(201);
   const { workflow_id: id } = await response.json();
+  await showLegacyPanels(page);
   await page.goto("/");
   const builder = page.locator("#graph-builder");
   const editor = page.locator("#process-plan-editor");
@@ -290,6 +295,7 @@ test("a paused process reopens in run history and resumes to a workbook download
       reads: [{ sheet: "Calculation sheet", cell: "E74" }], citations: [{ location: "line 1", quote: instructionsText }],
     }],
   } })).status()).toBe(201);
+  await showLegacyPanels(page);
   await page.goto("/");
   const builder = page.locator("#graph-builder");
   await builder.getByRole("button", { name: "Workflow library" }).click();
@@ -315,6 +321,7 @@ test("a paused process reopens in run history and resumes to a workbook download
   await expect.poll(async () =>
     (await (await request.get(`/api/runs/${runId}/calculate`)).json()).status).toBe("paused");
 
+  await showLegacyPanels(page);
   await page.goto("/");
   await page.getByRole("link", { name: "Maintenance", exact: true }).click();
   const history = page.locator("#run-history");

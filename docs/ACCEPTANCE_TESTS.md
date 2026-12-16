@@ -68,3 +68,9 @@ For the opt-in live browser test of P2-03, run `COSTING_TEST_CODEX=1 npm run tes
 Run `COSTING_TEST_LIBREOFFICE=1 python -m pytest -q test_acceptance.py -k ai_costing` to exercise saved extraction and mapping drafts with synthetic RFQ evidence. The test verifies that approval is blocked until conflicting inputs are resolved, rejects an outdated approval fingerprint, and calculates separate runs using a supplementary workbook with exact cell evidence, a named manual value, and a selected RFQ citation. It also checks a manual product price, preservation of the original workbook and output formula, and the inputs recorded in each audit ZIP.
 
 The browser test in `web/frontend/tests/codex-analysis.spec.js` uses saved synthetic proposals to verify the full-screen review prompt and visual source nodes for a Single Value and multiple supplementary uploads.
+
+## Phase 5 shared workbook acceptance
+
+Run the Python suite with `COSTING_TEST_LIBREOFFICE=1`. The Comau test also requires `COSTING_COMAU_RFQ` and `COSTING_COMAU_TEMPLATE` to point to the two source workbooks. `python -m pytest -q test_acceptance.py -k 'comau or shared_checkpoint'` verifies the reference unit costs, grouping and line totals, source workbook hashes, original formulas, unresolved rows and links in the export, and reporting of an unrelated Excel error.
+
+Run `npm run test:e2e --prefix web/frontend` for browser coverage. Legacy interaction tests reveal intentionally hidden panels in their own browser sessions. The shared costing test exercises the default workspace and uses real LibreOffice. The live Codex extraction test is opt-in with `COSTING_TEST_CODEX=1` and sends a synthetic RFQ.
