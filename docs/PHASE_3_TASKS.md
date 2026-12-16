@@ -1,8 +1,8 @@
-# Phase 3 — Single-page, multi-product RFQ costing
+nv# Phase 3 — Single-page, multi-product RFQ costing
 
 An operator uploads one RFQ, assigns each quoted product or system to its own saved workflow and costing workbook, reviews the inputs inline, then calculates the selected products together. The existing per-product approval and LibreOffice calculation paths are the starting point.
 
-The RFQ job, product review, and batch calculation are available in the browser workspace. The partial-run policy and client export contents are recorded below for review.
+The RFQ job, product assignment, and batch calculation backends are implemented. The partial-run policy and client export contents are recorded below for review.
 
 | Task | Deliverable | Depends on |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ The RFQ job, product review, and batch calculation are available in the browser 
 
 ## P3-01 · Agree on the page flow and demo
 
-- Put the **Workflow Designer** at the top, followed by **Analyze RFQ**, **Review and resolve**, **Approve and calculate**, and **Download**. Put maintenance at the bottom, collapsed by default.
+- Put the **Workflow Designer** at the top, followed by **Analyze RFQ**, **Review and resolve**, **Approve and calculate**, and **Download**. Putm maintenance at the bottom, collapsed by default.
 - Choose a demo RFQ with at least two quoteable products that have different costing workbooks and a third product with no saved workflow.
 - Confirm the proposed partial-run policy. Operators can calculate selected products that are ready. A job with pending products is labeled **Partially costed**, and the export identifies which products are included and which remain pending.
 - **Accept when** the operator approves the page order, demo inputs, partial-run policy, and client export contents.
@@ -61,6 +61,3 @@ The LibreOffice acceptance test covers two different workbooks under one RFQ, an
 - Add **Approve and calculate selected products**, with a summary of the exact products and reviewed inputs being approved. Show progress and errors per product, with workbook downloads and the RFQ ZIP on the same page.
 - Verify that the job and review survive a page reload, a blocked product remains visible, and a failed product can be retried independently. Run a single-product regression to confirm the existing calculation path still works.
 - **Accept when** an operator uploads an RFQ once, costs two products against different workbooks, sees the third marked **Needs workflow**, and downloads two verified cost sheets and their audits in one ZIP.
-
-
-**Implemented and tested.** The job page shows the reviewed inputs before batch approval, tracks product progress, supports individual retries, and offers workbook, audit, and combined ZIP downloads. The browser acceptance test used two synthetic costing workbooks and a third product with no saved workflow. It verified an initial partial result, a product-specific retry after reload, both calculated values and original formulas, and the downloaded audits. The partial export policy remains available for operator review under P3-01.
