@@ -15,7 +15,7 @@ from rfq_analysis.evidence import read_evidence
 from .catalogs import catalog_action
 from .graphs import Graph, build_plan, get_graph
 from .mappings import template
-from .rfq_analysis import find_extraction, rfq_source, store_extraction, store_mapping
+from .rfq_analysis import create_schema, find_extraction, rfq_source, store_extraction, store_mapping
 
 MAX_LABELS = 900
 
@@ -79,16 +79,30 @@ def workbook_labels(path, item):
     return [label for _, label in candidates[:MAX_LABELS]]
 
 
+class ExtractionRequest(StartAnalysis):
+    reuse_saved: bool = False
+
+
 async def analyze_with_codex(request):
     def extract(data):
         rfq_id = request.path_params["rfq_id"]
         validated_workflow(request, data.workflow_id, rfq_id=rfq_id)
         item, path = rfq_source(request, rfq_id)
+        if data.reuse_saved:
+            with request.app.state.registry.connect() as connection:
+                create_schema(connection)
+                saved = connection.execute("""
+                    SELECT * FROM rfq_extractions WHERE rfq_id = ? AND source_sha256 = ?
+                    ORDER BY version DESC LIMIT 1
+                """, (item["upload_id"], item["sha256"])).fetchone()
+            if saved:
+                return {**{key: saved[key] for key in saved.keys() if key != "payload"},
+                        "extraction": json.loads(saved["payload"]), "reused": True}
         evidence = read_evidence(path)
         extract = request.app.state.analysis_provider.extract(evidence)
         return store_extraction(request, rfq_id, extract, evidence=evidence, source_sha256=item["sha256"])
 
-    return await catalog_action(request, StartAnalysis, extract, 201)
+    return await catalog_action(request, ExtractionRequest, extract, 201)
 
 
 async def map_with_codex(request):
@@ -114,13 +128,17 @@ async def map_with_codex(request):
         if proposed.template_id != data.template_id or proposed.item_id != data.item_id:
             raise ValueError("Codex returned a proposal for a different quote item or workbook.")
         allowed = {entry.location: json.loads(entry.text) for entry in evidence}
+        checked = []
         for field in proposed.fields:
             label = field.label_cell.upper()
             entry = allowed.get(f"{field.sheet}!{label}", {})
             if field.cell.upper() not in entry.get("target_cells", []):
                 raise ValueError("Codex proposed a destination outside the inspected workbook input candidates.")
             if field.unit_cell and field.unit_cell.upper() not in {label, *entry.get("unit_cells", {})}:
-                raise ValueError("Codex cited a unit outside the inspected evidence for this input.")
+                # Retain the destination but verify its unit from its label or via human review.
+                field = field.model_copy(update={"unit_cell": None})
+            checked.append(field)
+        proposed = proposed.model_copy(update={"fields": checked})
         return store_mapping(request, extraction_id, proposed, template_sha256=digest)
 
     return await catalog_action(request, StartMapping, propose, 201)

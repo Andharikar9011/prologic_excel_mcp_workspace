@@ -395,7 +395,7 @@ async function proposeAiMapping(context = {}) {
   }
 }
 
-async function runAiExtraction(context = {}) {
+async function runAiExtraction(context = {}, reuseSaved = false) {
   const rfq = aiRfq.value;
   if (!rfq) return;
   const current = ++analysisAttempt;
@@ -412,10 +412,10 @@ async function runAiExtraction(context = {}) {
   aiStatus.textContent = "Codex is extracting requirements from the selected RFQ…";
   aiProgress("analyzer", aiStatus.textContent, context);
   try {
-    const result = await postJson(`/api/analysis/rfqs/${encodeURIComponent(rfq)}/codex`, context);
+    const result = await postJson(`/api/analysis/rfqs/${encodeURIComponent(rfq)}/codex`, { ...context, ...(reuseSaved ? { reuse_saved: true } : {}) });
     if (current !== analysisAttempt) return;
     showAiExtraction(result);
-    aiStatus.textContent = `Saved extraction v${result.version} · ${result.extraction.items.length} quote item(s)`;
+    aiStatus.textContent = `${result.reused ? "Reused saved extraction" : "Saved extraction"} v${result.version} · ${result.extraction.items.length} quote item(s)`;
     if (context.workflow_id && aiItem.value && aiTemplate.value) await proposeAiMapping(context);
     else aiProgress("approval", "Codex extraction saved. Choose a quote item to propose a mapping.", context);
     return result;
@@ -443,7 +443,7 @@ window.addEventListener("costing:execute", ({ detail }) => {
   aiRfq.value = detail.plan.rfq_id;
   aiTemplate.value = detail.plan.template_id;
   openWorkspaceSection("ai-analysis");
-  runAiExtraction({ workflow_id: detail.workflow_id });
+  runAiExtraction({ workflow_id: detail.workflow_id }, true);
 });
 window.addEventListener("costing:invalidate", () => {
   if (!latestAiGraph) return;

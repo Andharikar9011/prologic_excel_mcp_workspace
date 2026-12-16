@@ -139,6 +139,8 @@ def test_codex_routes_pass_evidence_and_save_generated_proposals(tmp_path):
     from rfq_analysis.contracts import Extraction, MappingProposal
 
     class DemoProvider:
+        unit_cell = "B1"
+
         def extract(self, evidence):
             assert [(row.location, row.text) for row in evidence] == [
                 ("line 1", "Quote one EMS."), ("line 2", "Track length: 210 m"),
@@ -157,7 +159,7 @@ def test_codex_routes_pass_evidence_and_save_generated_proposals(tmp_path):
             return MappingProposal.model_validate({
                 "template_id": template_id, "item_id": item_id, "proposed_family": "EMS", "fields": [{
                     "requirement_id": "track", "sheet": "Input", "cell": "C1", "label_cell": "A1",
-                    "unit_cell": "B1", "expected_unit": "mm",
+                    "unit_cell": self.unit_cell, "expected_unit": "mm",
                 }],
             })
 
@@ -182,6 +184,15 @@ def test_codex_routes_pass_evidence_and_save_generated_proposals(tmp_path):
                                        json={"template_id": template_id, "item_id": "ems"})
             assert mapped.status_code == 201, mapped.text
             assert mapped.json()["fields"][0]["value"] == "210000"
+            app.state.analysis_provider.unit_cell = "Z99"
+            mapped = await client.post(f"/api/analysis/extractions/{extraction_id}/codex-mapping",
+                                       json={"template_id": template_id, "item_id": "ems"})
+            assert mapped.status_code == 201, mapped.text
+            field = mapped.json()["fields"][0]
+            assert field["status"] == "needs_review" and field["unit_cell"] is None
+            reused = await client.post(f"/api/analysis/rfqs/{rfq}/codex", json={"reuse_saved": True})
+            assert reused.json()["reused"] and reused.json()["extraction_id"] == extraction_id
+
 
             nodes = [
                 {"id": kind, "kind": kind, "x": 0, "y": 0, "ref": {"rfq": rfq, "template": template_id}.get(kind, "")}

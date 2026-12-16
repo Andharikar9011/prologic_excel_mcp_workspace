@@ -39,7 +39,7 @@ def extraction_excerpts(evidence):
     # Preserve location labels for verification against the original text.
     selected = []
     for item in evidence:
-        lines = [EMAIL.sub("[email omitted]", line) for line in item.text.splitlines()
+        lines = [" ".join(EMAIL.sub("[email omitted]", line).split()) for line in item.text.splitlines()
                  if line.strip() and not CONTACT_LINE.match(line)]
         if lines:
             selected.append({"location": item.location, "text": "\n".join(lines)})
@@ -154,7 +154,8 @@ class CodexProvider:
             "values, units, ranges and qualifiers, and cite exact text within supplied locations. "
             "For every candidate, populate exactly one of number, text, or both minimum and maximum. "
             "Set the unused candidate fields to null. A one-sided limit uses number with qualifier minimum or maximum. "
-            "For an unknown value, leave candidates empty and ask a question. Ask a question when several candidates "
+            "Use short exact quotes and combine repeated statements of the same requirement. For an unknown value, "
+            "leave candidates empty and ask a question. Ask a question when several candidates "
             "compete. Requirement IDs must be unique across quote items. Set provider to codex. "
             "Do not cite redaction markers. Do not create prices, infer specifications, or assume missing values."
         ), {"excerpts": extraction_excerpts(evidence)}).model_copy(update={"provider": "codex"})
@@ -167,7 +168,8 @@ class CodexProvider:
         return self._ask(MappingProposal, (
             "Propose mappings only for the given quote item and workbook ID. Use only candidate target "
             "addresses explicitly supplied with each label. Prefer an existing numeric input when applicable. For numeric inputs, cite a unit cell only if "
-            "its text clearly gives the expected unit. Units in a label itself may use its label cell. "
+            "its text clearly gives the expected unit and its address is listed under unit_cells or is the label cell. "
+            "Otherwise set unit_cell to null. "
             "Omit uncertain matches. Use an empty fields list if nothing fits. Do not calculate or approve anything."
         ), {"quote_item": item.model_dump(mode="json"), "template_id": template_id,
             "workbook_labels": [item.model_dump() for item in workbook_evidence]})
