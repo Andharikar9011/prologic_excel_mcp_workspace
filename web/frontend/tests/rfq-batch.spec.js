@@ -94,9 +94,13 @@ test("one RFQ calculates two workbooks, retries one product, and downloads the R
   await expect(card("ems").getByText("Synthetic temporary LibreOffice failure.", { exact: true })).toBeVisible();
   await expect(job.getByText("Partially costed · 1 of 3 products complete.")).toBeVisible();
   await expect(job.getByRole("link", { name: "Download RFQ ZIP" })).toBeVisible();
+  const steps = page.getByRole("navigation", { name: "Costing steps" });
+  await expect(steps.getByRole("button", { name: "Download workbook" })).toHaveAttribute("aria-current", "step");
+  await expect(page.locator("#costing-result").getByRole("link", { name: "Download RFQ ZIP" })).toBeVisible();
   const slatOutput = await card("slat").getByRole("link", { name: "Download product workbook" }).getAttribute("href");
 
   await page.reload();
+  await job.getByRole("button", { name: "Expand Multi-product RFQ" }).click();
   await job.getByRole("combobox", { name: "Saved RFQ job" }).selectOption({ label: "batch-demo.txt · Extraction v1" });
   await job.getByRole("button", { name: "Open saved job" }).click();
   await card("ems").getByRole("button", { name: "Retry this product" }).click();

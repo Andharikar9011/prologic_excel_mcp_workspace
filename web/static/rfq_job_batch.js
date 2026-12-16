@@ -31,11 +31,23 @@ function createJobBatch(job, base) {
     const stage = {
       needs_workflow: "Needs workflow", needs_review: ready(product) ? "Ready for approval" : "Needs review",
       queued: "Queued", preparing: "Preparing workbook", recalculating: "Recalculating in LibreOffice",
-      validating: "Validating outputs", completed: "Completed", failed: "Failed",
+      validating: "Validating outputs", completed: "Completed", failed: "Failed", paused: "Waiting for your response",
       approved_for_calculation: "Approved",
     };
-    caption.textContent = stage[item.status] || item.status;
+    const step = item.result?.process_step;
+    caption.textContent = step ? `${stage[item.status]} · Step ${step.step} of ${step.total}` : stage[item.status] || item.status;
+    const checkpoint = item.status === "paused" ? JSON.stringify(item.result) : undefined;
+    if (checkpoint && checkpoint === product.checkpoint) return;
+    product.checkpoint = checkpoint;
     links.replaceChildren();
+    if (checkpoint) {
+      links.append(processCheckpointForm(item.run_id, item.result, () => {
+        item.status = "queued";
+        item.result = null;
+        update();
+        refreshStatus().catch((failure) => { status.textContent = failure.message; });
+      }));
+    }
     if (item.status === "completed") {
       for (const [label, artifact] of [["Download product workbook", "workbook"], ["Download product audit", "audit"]]) {
         const link = element("a", label, "download-link");
@@ -77,7 +89,17 @@ function createJobBatch(job, base) {
     const completed = job.items.filter((item) => item.status === "completed").length;
     status.textContent = completed === job.items.length ? "All products costed."
       : completed ? `Partially costed · ${completed} of ${job.items.length} products complete.`
-        : job.items.some((item) => active.has(item.status)) ? "Calculation in progress." : "Select reviewed products to calculate.";
+        : job.items.some((item) => active.has(item.status)) ? "Calculation in progress."
+          : job.items.some((item) => item.status === "paused") ? "Respond to the paused product step to continue."
+            : "Select reviewed products to calculate.";
+    if (costingApprovalTarget === panel) {
+      if (job.items.some((item) => active.has(item.status) || item.status === "paused")) {
+        setCostingStep(3);
+      } else if (completed && !busy) {
+        const message = completed === 1 ? "1 product workbook is ready." : `${completed} product workbooks are ready.`;
+        showCostingDownload(message, download.cloneNode(true));
+      }
+    }
   }
 
   async function refreshStatus() {
@@ -112,7 +134,7 @@ function createJobBatch(job, base) {
     if (!selection.length) return;
     const approved = selection.map(({ controller }) => ({
       item_id: controller.itemId, ai: structuredClone(controller.payload.ai),
-      prices: structuredClone(controller.payload.prices), fingerprint: controller.preview.fingerprint,
+      prices: structuredClone(controller.payload.prices), workbook_review: structuredClone(controller.payload.workbook_review), fingerprint: controller.preview.fingerprint,
     }));
     confirmation.replaceChildren(element("h4", "Confirm reviewed inputs"));
     for (const { item, controller } of selection) {
@@ -136,6 +158,13 @@ function createJobBatch(job, base) {
         inputs.append(element("li", `${link.sheet}!${link.cell} · ${value}`));
       }
       details.append(inputs);
+      for (const change of preview.workbook_values?.decisions || []) {
+        inputs.append(element("li", `${change.key} · ${change.action === "keep" ? "Keep" : "Replace with"} ${change.value}`));
+      }
+      if (preview.workbook_values?.request.keep_remaining) {
+        details.append(element("p", `Keep remaining reviewed workbook values · ${preview.workbook_values.kept_count} kept`));
+      }
+      if (preview.process_plan) details.append(processPlanSummary(preview.process_plan));
       confirmation.append(details);
     }
     const start = jobButton("Approve and calculate selected products", async () => {
@@ -145,6 +174,7 @@ function createJobBatch(job, base) {
         throw new Error("The reviewed inputs changed. Review the selected products again.");
       }
       busy = true;
+      setCostingStep(3, jobProducts, panel);
       update();
       try {
         const result = await postJson(base + "/calculate", { products: approved });

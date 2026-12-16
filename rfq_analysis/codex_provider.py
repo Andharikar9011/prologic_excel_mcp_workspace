@@ -13,6 +13,7 @@ from time import monotonic
 from pydantic import ValidationError
 
 from .contracts import Evidence, Extraction, MappingProposal
+from .process_contracts import ProcessSteps
 
 MAX_PROMPT_CHARS = 220_000
 
@@ -173,3 +174,15 @@ class CodexProvider:
             "Omit uncertain matches. Use an empty fields list if nothing fits. Do not calculate or approve anything."
         ), {"quote_item": item.model_dump(mode="json"), "template_id": template_id,
             "workbook_labels": [item.model_dump() for item in workbook_evidence]})
+
+
+    def propose_process_plan(self, evidence, worksheets, fields):
+        excerpts = extraction_excerpts(Evidence.model_validate(entry) for entry in evidence)
+        known_cells = [{key: field[key] for key in ("label", "sheet", "cell", "role")} for field in fields]
+        return self._ask(ProcessSteps, (
+            "Draft ordered costing steps from the supplied process instructions. For each step, cite a short exact "
+            "quote from an instruction location. Flag unclear decisions in decision. Use reads and writes only for "
+            "addresses explicitly named in the instructions or clearly matched to given mapped cells. Use an empty "
+            "list for any uncertain addresses. Never propose writing to an output or formula cell. Do not infer "
+            "prices, engineering values or calculation rules. Use an empty decision string if it is not needed."
+        ), {"instructions": excerpts, "worksheets": worksheets, "mapped_cells": known_cells})

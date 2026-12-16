@@ -35,6 +35,7 @@ async function openRfqJob(load) {
   const [job, library] = await Promise.all([load(), api("/api/workflows")]);
   if (sequence !== jobRequest) return;
   activeJob = job;
+  openWorkspaceSection("rfq-job-review");
   renderJob(job, library.workflows);
   await refreshJobList(job.job_id);
 }
@@ -42,6 +43,7 @@ async function openRfqJob(load) {
 window.addEventListener("costing:extraction", ({ detail }) => {
   selectedExtraction = detail;
   jobCreate.hidden = false;
+  if (detail.extraction.items.length > 1) openWorkspaceSection("rfq-job-review");
 });
 byId("ai-rfq").addEventListener("change", () => {
   selectedExtraction = null;
@@ -95,14 +97,18 @@ function renderJob(job, workflows) {
   const assignmentButtons = [];
   const formulaTargets = new Map();
   const batch = createJobBatch(job, base);
-  jobProducts.replaceChildren(filter.group, cards, batch.panel);
+  const controls = element("div", undefined, "form-grid costing-product-picker");
+  jobProducts.replaceChildren(controls, cards, batch.panel);
   const refreshWorkflows = jobButton("Refresh workflow list", async () => {
     const updated = await api("/api/workflows");
     for (const select of workflowSelectors) fillWorkflows(select, updated.workflows);
   });
-  filter.group.after(refreshWorkflows);
+  controls.append(filter.group, refreshWorkflows);
   filter.select.addEventListener("change", () => {
-    for (const card of cards.children) card.hidden = Boolean(filter.select.value && filter.select.value !== card.dataset.itemId);
+    for (const card of cards.children) {
+      card.hidden = Boolean(filter.select.value && filter.select.value !== card.dataset.itemId);
+      if (filter.select.value && !card.hidden) card.open = true;
+    }
   });
 
   function fillWorkflows(select, entries) {
@@ -173,7 +179,7 @@ function renderJob(job, workflows) {
         reviewUrl: base + "/review", itemId: item.id, requirements: item.requirements, status, content, preview: null,
         payload: { rfq_id: job.rfq_id, template_id: assignment.template_id, workflow: assignment.workflow, prices: {} },
         persist() {
-          sessionStorage.setItem(key, JSON.stringify({ ai: this.payload.ai, prices: this.payload.prices }));
+          sessionStorage.setItem(key, JSON.stringify({ ai: this.payload.ai, prices: this.payload.prices, workbook_review: this.payload.workbook_review }));
         },
         async saveMapping(proposal) {
           if (!content.isConnected) return;
@@ -228,6 +234,7 @@ function renderJob(job, workflows) {
           const proposal = await api(`/api/analysis/mappings/${saved.ai.proposal_id}`);
           controller.payload.ai = saved.ai;
           controller.payload.prices = saved.prices;
+          controller.payload.workbook_review = saved.workbook_review;
           await controller.saveMapping(proposal);
         } else if (controller.mapping) {
           await refreshAiCosting(controller);
@@ -240,6 +247,7 @@ function renderJob(job, workflows) {
       if (sessionStorage.getItem(key)) load.click();
     }
   }
+  setCostingStep(2, jobProducts, batch.panel);
   batch.resume();
 }
 

@@ -23,14 +23,14 @@ if __name__ == "__main__":
         recalculate = workbook_engine.recalculate
         injected_failures = set()
 
-        def fail_batch_fixture_once(session_id):
+        def fail_batch_fixture_once(session_id, *, checkpoint_cells=None):
             path = workbook_engine._session_path(session_id)
             with closing(load_workbook(path, read_only=True)) as workbook:
                 marked = "Batch retry fixture" in workbook.sheetnames
-            if marked and not injected_failures:
+            if marked and checkpoint_cells is None and not injected_failures:
                 injected_failures.add("batch-retry")
                 return {"success": False, "error": "Synthetic temporary LibreOffice failure."}
-            return recalculate(session_id)
+            return recalculate(session_id, checkpoint_cells=checkpoint_cells)
 
         with patch.object(workbook_engine, "recalculate", fail_batch_fixture_once):
             uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), log_level="warning")

@@ -95,6 +95,9 @@ function Builder() {
   const [selected, setSelected] = useState(null);
   const [kind, setKind] = useState("rfq");
   const [saved, setSaved] = useState(null);
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("costing:design-saved", { detail: saved }));
+  }, [saved]);
   const [library, setLibrary] = useState([]);
   const [notice, setNotice] = useState("");
   const [errors, setErrors] = useState([]);

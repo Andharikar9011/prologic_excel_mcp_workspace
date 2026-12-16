@@ -17,12 +17,14 @@ from .calculation import ACTIVE, calculate, create_schema, queue_calculation
 from .catalogs import catalog_action
 from .exports import export_row, write_run_artifacts
 from .rfq_jobs import assigned_product, ensure_jobs, job_details, job_record
+from .workbook_values import WorkbookReview
 from .runs import JobProduct, RunReview, build_review, current_snapshot, ensure_runs_table, save_approval
 
 
 class ProductReview(Record):
     item_id: RecordId
     ai: AiReview
+    workbook_review: WorkbookReview | None = None
     prices: dict[str, int] = Field(default_factory=dict, max_length=100)
 
 
@@ -39,7 +41,7 @@ def product_review(request, data):
     job, assigned = assigned_product(request, context.job_id, context.item_id)
     review = RunReview(rfq_id=job["rfq_id"], template_id=assigned["template_id"],
                        workflow_id=assigned["workflow_id"], workflow=assigned["workflow"],
-                       ai=data.ai, prices=data.prices, job_product=context)
+                       ai=data.ai, prices=data.prices, job_product=context, workbook_review=data.workbook_review)
     return build_review(request, review)
 
 

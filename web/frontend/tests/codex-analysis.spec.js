@@ -15,7 +15,7 @@ test("Codex saves a synthetic RFQ and proposes a mapping after workbook selectio
   await page.goto("/#ai-analysis");
   const analysis = page.locator("#ai-analysis");
   await analysis.locator("#ai-rfq").selectOption(rfq.upload_id, { timeout: 15_000 });
-  await analysis.getByRole("button", { name: "Extract with Codex" }).click();
+  await analysis.getByRole("button", { name: "Read RFQ with Codex" }).click();
   await expect(analysis.locator("#ai-status")).toContainText("Saved extraction", { timeout: 165_000 });
   await expect(analysis.locator("#ai-extraction")).toContainText("950 mm");
   await expect(analysis.locator("#ai-extraction")).toContainText("line 1");
@@ -93,11 +93,29 @@ test("AI costing review resolves missing values and adds their source nodes", as
   await dialog.getByLabel("Variable value").fill("950");
   await dialog.getByRole("button", { name: "Add Single Value" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(analysis.getByText("950 mm · Single Value · Slat length")).toBeVisible();
+  await expect(analysis.getByText("Single Value · Slat length", { exact: true })).toBeVisible();
+  const row = analysis.locator(".costing-values-table").getByRole("row").filter({ hasText: "Slat length" });
+  await analysis.getByLabel("Find a value", { exact: true }).fill("no matching cell");
+  await expect(row).toBeHidden();
+  await analysis.getByLabel("Find a value", { exact: true }).fill("Slat length");
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Edit Slat length in the table" }).click();
+  const inTable = analysis.locator(".costing-cell-editor");
+  await inTable.getByLabel("Value for Slat length").fill("97.5");
+  const sourceUnit = inTable.getByRole("combobox", { name: "Source unit", exact: true });
+  await expect(sourceUnit).toHaveValue("mm");
+  await sourceUnit.selectOption({ label: "Enter another unit" });
+  await inTable.getByLabel("Other source unit").fill("cm");
+  await inTable.getByRole("button", { name: "Save value", exact: true }).click();
+  await expect(row).toContainText(/975(?:\.0+)? mm/);
+  await page.setViewportSize({ width: 390, height: 900 });
+  const bounds = await analysis.locator(".costing-values-table").boundingBox();
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await expect(builder.getByRole("list", { name: "Sources added during review" })).toContainText("Single Value");
   await builder.getByRole("button", { name: "Visual costing workflow" }).click();
   await expect(builder.locator('.react-flow__node[data-id^="review:"]')).toContainText("Single Value");
-  const row = analysis.getByRole("row").filter({ hasText: "950 mm · Single Value · Slat length" });
   await row.getByRole("button", { name: "Change value" }).click();
   await dialog.getByRole("button", { name: "Use supplementary files" }).click();
   await dialog.getByLabel("Upload supplementary workbooks").setInputFiles([
@@ -109,9 +127,21 @@ test("AI costing review resolves missing values and adds their source nodes", as
   await dialog.getByRole("button", { name: "Find values" }).click();
   await dialog.getByRole("button", { name: "Use this cell" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(analysis.getByText("950 mm · DEMO_RFQ-001.xlsx · RFQ!B4")).toBeVisible();
+  await expect(row).toContainText("950 mm");
+  await expect(row.getByText("DEMO_RFQ-001.xlsx · RFQ!B4")).toBeVisible();
   expect(page.url()).toBe(reviewUrl);
   await expect(builder.locator('.react-flow__node[data-id^="review:"]')).toHaveCount(2);
+  const workbook = analysis.locator(".workbook-values-review");
+  await workbook.getByLabel("Find sheet or cell").fill("!F6");
+  const input = workbook.getByRole("row").filter({ hasText: "Slat Conveyor_Costing_Summary!F6" });
+  await expect(input.getByRole("cell", { name: "1", exact: true })).toBeVisible();
+  await input.getByText("Change value", { exact: true }).click();
+  await input.getByLabel("New workbook value").fill("2");
+  await input.getByRole("button", { name: "Apply replacement" }).click();
+  await expect(input.getByText("Replace with 2", { exact: true })).toBeVisible();
+  await workbook.getByRole("button", { name: "Keep remaining workbook values" }).click();
+  await expect(workbook.getByRole("button", { name: "Review existing values again" })).toBeVisible();
+
 });
 
 test("AI analysis shows Codex sign-in status and waits for browser sign-in", async ({ page }) => {
@@ -199,7 +229,8 @@ test("multi-product job assigns workflows and resolves costing inputs inline", a
   await job.getByRole("combobox", { name: "Product", exact: true }).selectOption("slat");
   await expect(slat.getByRole("spinbutton", { name: "Variable value" })).toHaveValue("50000");
   await slat.getByRole("button", { name: "Add Single Value" }).click();
-  await expect(slat.getByText("50 m · Single Value · Conveyor length")).toBeVisible();
+  await expect(slat.getByText("Single Value · Conveyor length", { exact: true })).toBeVisible();
+  await expect(slat.locator(".costing-values-table").getByRole("row").filter({ hasText: "Conveyor length" })).toContainText("50 m");
   await slat.getByRole("combobox", { name: "Inputs to show" }).selectOption("unmapped");
   await slat.locator("summary").filter({ hasText: /^Warranty$/ }).click();
   await expect(slat.getByText("line 3 · 12 months")).toBeVisible();
@@ -221,11 +252,13 @@ test("multi-product job assigns workflows and resolves costing inputs inline", a
   await slat.getByRole("textbox", { name: "Output worksheet" }).fill("Slat Conveyor_Costing_Summary");
   await slat.getByRole("textbox", { name: "Output cell" }).fill("L23");
   await slat.getByRole("button", { name: "Save template mapping" }).click();
+  await slat.getByRole("button", { name: "Keep remaining workbook values", exact: true }).click();
   await expect(slat.getByText("Ready for your approval.", { exact: true })).toBeVisible();
   await page.reload();
+  await job.getByRole("button", { name: "Expand Multi-product RFQ" }).click();
   await job.getByRole("combobox", { name: "Saved RFQ job" }).selectOption({ label: "multi-inline.txt · Extraction v1" });
   await job.getByRole("button", { name: "Open saved job" }).click();
-  await expect(slat.getByText("50 m · Single Value · Conveyor length")).toBeVisible();
+  await expect(slat.getByText("Single Value · Conveyor length", { exact: true })).toBeVisible();
   await slat.getByRole("combobox", { name: "Inputs to show" }).selectOption("unmapped");
   await expect(slat.getByRole("checkbox", { name: /I reviewed these requirements/ })).toBeChecked();
   await page.setViewportSize({ width: 390, height: 900 });
@@ -251,7 +284,7 @@ test("RFQs can be uploaded and selected directly in Analyze RFQ", async ({ page,
   await page.route(`**/api/analysis/rfqs/${id}/codex`, (route) => route.fulfill({
     json: { rfq_id: id, version: 1, extraction: { items: [] } },
   }));
-  await panel.getByRole("button", { name: "Extract with Codex" }).click();
+  await panel.getByRole("button", { name: "Read RFQ with Codex" }).click();
   await expect(panel.locator("#ai-status")).toContainText("Saved extraction v1");
 });
 
@@ -266,6 +299,7 @@ test("Multi-product RFQ uploads a file and opens its job in place", async ({ pag
   });
   await page.goto("/#ai-analysis");
   const job = page.locator("#rfq-job-review");
+  await job.getByRole("button", { name: "Expand Multi-product RFQ" }).click();
   const chooser = page.waitForEvent("filechooser");
   await job.getByRole("button", { name: "Upload RFQ", exact: true }).click();
   await (await chooser).setFiles({
@@ -349,6 +383,7 @@ test("unmapped RFQ names can be used in a formula mapped to the workbook", async
   const mapping = page.locator("#ai-mapping");
   await expect(mapping.locator(".unmapped-list summary")).toHaveText(["Number of stations", "Pitch"]);
   await expect(mapping.getByText("Expand a requirement to map it to a workbook cell.")).toHaveCount(1);
+  await page.getByText("Workbook mapping and formulas", { exact: true }).click();
   await mapping.getByText("Add formula mapping", { exact: true }).click();
   const formula = mapping.locator(".formula-form");
   await formula.getByLabel("Calculated input name").fill("Conveyor length");
@@ -415,6 +450,7 @@ test("unmapped RFQ names can be used in a formula mapped to the workbook", async
   await dialog.getByRole("button", { name: "Enter a single value" }).click();
   await dialog.getByLabel("Variable value").fill("900");
   await dialog.getByRole("button", { name: "Add Single Value" }).click();
+  await review.getByRole("button", { name: "Keep remaining workbook values", exact: true }).click();
   await expect(review.getByText("Ready for your approval.")).toBeVisible();
   await expect(review.getByRole("row").filter({ hasText: "H17" })).toContainText("37.5 m");
   await expect(approve).toBeEnabled();

@@ -60,12 +60,20 @@ def prepare_session(session_id, snapshot, uploads):
     with closing(load_workbook(path, keep_links=True)) as workbook:
         for field in snapshot["fields"]:
             cell = workbook[field["target_sheet"]][field["target_cell"]]
-            candidate = field["candidates"][0]["value"]
+            source = field["candidates"][0]
+            if source.get("kind") == "workbook":
+                continue
+            candidate = source["value"]
             expects_number = bool(field["expected_unit"]) or cell.data_type == "n" and cell.value is not None
             set_value(cell, numeric(candidate) if expects_number else candidate)
         for rate in snapshot["catalog_rates"]:
             field = rate["field"]
             set_value(workbook[field["sheet"]][field["cell"]], numeric(rate["product"]["price"]))
+
+        for decision in snapshot.get("workbook_values", {}).get("decisions", []):
+            if decision["action"] == "change":
+                value = numeric(decision["value"]) if decision["kind"] == "number" else decision["value"]
+                set_value(workbook[decision["sheet"]][decision["cell"]], value)
 
         source_cells = {}
         for item in snapshot["external"]:

@@ -4,16 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Excel Costing Workspace</title>
-  <link rel="stylesheet" href="/static/workspace.css?v=workbook-picker-1">
-  <script src="/static/workspace.js?v=approval-review-1" defer></script>
+  <link rel="stylesheet" href="/static/workspace.css?v=rfq-results-1">
+  <script src="/static/workspace.js?v=costing-steps-1" defer></script>
   <link rel="stylesheet" href="/static/builder/builder.css?v=workspace-order-1">
-  <script type="module" src="/static/builder/builder.js?v=workspace-order-1"></script>
-  <script src="/static/ai_analysis.js?v=rfq-evidence-1" defer></script>
+  <script type="module" src="/static/builder/builder.js?v=process-plan-1"></script>
+  <script src="/static/ai_analysis.js?v=rfq-results-1" defer></script>
   <script src="/static/workbook_destination.js?v=item-unit-label-1" defer></script>
   <script src="/static/rfq_formula.js?v=destination-delete-1" defer></script>
-  <script src="/static/ai_review.js?v=approval-review-1" defer></script>
-  <script src="/static/rfq_job_batch.js?v=job-batch-1" defer></script>
-  <script src="/static/rfq_jobs.js?v=workbook-picker-1" defer></script>
+  <script src="/static/ai_review.js?v=costing-steps-1" defer></script>
+  <script src="/static/workbook_values.js?v=process-execution-1" defer></script>
+  <script src="/static/process_execution.js?v=1" defer></script>
+  <script src="/static/rfq_job_batch.js?v=costing-steps-1" defer></script>
+  <script src="/static/process_plan.js?v=process-plan-1" defer></script>
+  <script src="/static/rfq_jobs.js?v=costing-steps-1" defer></script>
 </head>
 <body>
   <header class="workspace-bar">
@@ -31,26 +34,37 @@
     <section class="panel workflow" id="workflow" aria-labelledby="workflow-heading">
       <h2 id="workflow-heading">Workflow Designer</h2>
       <div id="graph-builder"></div>
+      <div id="process-plan-editor" class="subsection" hidden></div>
     </section>
-      <section class="panel" id="ai-analysis">
+    <nav class="costing-steps" aria-label="Costing steps">
+      <button type="button" data-costing-step="1" aria-current="step"><span aria-hidden="true">1</span>Upload RFQ</button>
+      <button type="button" data-costing-step="2" disabled><span aria-hidden="true">2</span>Review values</button>
+      <button type="button" data-costing-step="3" disabled><span aria-hidden="true">3</span>Approve and calculate</button>
+      <button type="button" data-costing-step="4" disabled><span aria-hidden="true">4</span>Download workbook</button>
+    </nav>
+      <section class="panel costing-panel" id="ai-analysis">
         <h2>Analyze RFQ</h2>
-        <p>Codex receives excerpts from the selected RFQ and, for mapping, workbook labels and cell addresses.</p>
-        <div class="subsection">
+        <form id="ai-extract-form" class="form-grid">
+          <input type="file" id="ai-rfq-file" aria-label="RFQ file" hidden>
+          <button type="button" id="ai-rfq-upload" class="secondary">Upload RFQ</button>
+          <label>RFQ <select id="ai-rfq" aria-label="RFQ" required></select></label>
+          <button type="submit">Read RFQ with Codex</button>
+        </form>
+        <p id="ai-rfq-upload-status" role="status"></p>
+        <p id="ai-status" role="status"></p>
+        <details id="codex-controls" class="costing-details">
+          <summary>Codex sign-in</summary>
           <div class="form-grid">
             <button type="button" id="codex-sign-in" class="secondary">Sign in with ChatGPT</button>
             <button type="button" id="codex-check-login" class="secondary">Check sign-in</button>
           </div>
           <p id="codex-login-status" role="status"></p>
-        </div>
-        <form id="ai-extract-form" class="form-grid">
-          <label>RFQ <select id="ai-rfq" aria-label="RFQ" required></select></label>
-          <input type="file" id="ai-rfq-file" aria-label="RFQ file" hidden>
-          <button type="button" id="ai-rfq-upload" class="secondary">Upload RFQ</button>
-          <button type="submit">Extract with Codex</button>
-        </form>
-        <p id="ai-rfq-upload-status" role="status"></p>
-        <p id="ai-status" role="status"></p>
-        <div id="ai-extraction"></div>
+          <p>Codex receives RFQ excerpts and the workbook labels and cell addresses used for mapping.</p>
+        </details>
+        <details id="ai-extraction-details" class="costing-details" hidden>
+          <summary>Extracted requirements and sources</summary>
+          <div id="ai-extraction"></div>
+        </details>
         <section class="panel subsection" id="rfq-job-review">
           <h3>Multi-product RFQ</h3>
           <div class="form-grid">
@@ -67,7 +81,7 @@
         </section>
         <form id="ai-map-form" class="subsection" hidden>
           <div class="form-grid">
-            <label>Quote item <select id="ai-item" aria-label="Quote item" required></select></label>
+            <label>Product <select id="ai-item" aria-label="Quote item" required></select></label>
             <label>Costing workbook <select id="ai-template" aria-label="Costing workbook" required></select></label>
             <input type="file" id="ai-workbook-file" aria-label="Costing workbook file" accept=".xlsx,.xlsm" hidden>
             <button type="button" id="ai-workbook-upload" class="secondary">Upload workbook</button>
@@ -77,20 +91,26 @@
           <p id="ai-workbook-upload-status" role="status"></p>
           <p id="ai-map-status" role="status"></p>
         </form>
-        <div id="ai-mapping" class="table-wrap"></div>
-        <section class="panel subsection" id="review-and-resolve" hidden>
-          <h3>Review and resolve</h3>
+        <section class="panel subsection costing-review" id="review-and-resolve" hidden>
+          <h3>Review values</h3>
           <div id="ai-costing-review"></div>
         </section>
+        <details id="ai-mapping-details" class="costing-details" hidden>
+          <summary>Workbook mapping and formulas</summary>
+          <div id="ai-mapping" class="table-wrap"></div>
+        </details>
       </section>
-    <section class="panel" id="rfq-review">
-      <h2>RFQ review</h2>
+    <section class="panel costing-panel" id="rfq-review">
+      <h2>Spreadsheet RFQ</h2>
       <form id="rfq-extract-form">
         <p>Uses the template selected above. Upload a spreadsheet RFQ with Field and Value columns.</p>
         <div class="form-grid">
+          <input type="file" aria-label="Spreadsheet RFQ file" id="spreadsheet-rfq-file" hidden>
+          <button type="button" class="secondary" id="spreadsheet-rfq-upload">Upload spreadsheet RFQ</button>
           <label>RFQ workbook <select id="rfq-file" required></select></label>
           <button type="submit">Extract RFQ fields</button>
         </div>
+        <p id="spreadsheet-rfq-status" role="status"></p>
         <p id="rfq-status" role="status"></p>
       </form>
       <div id="rfq-results" class="table-wrap"></div>
@@ -114,8 +134,13 @@
         </section>
       </div>
     </section>
+    <section class="panel costing-panel" id="costing-result" hidden>
+      <h2>Download workbook</h2>
+      <p id="costing-result-status"></p>
+      <div id="costing-result-actions" class="form-grid"></div>
+    </section>
     <details class="panel maintenance" id="maintenance">
-      <summary>Maintenance</summary>
+      <summary>Advanced setup</summary>
     <div class="summary">
       <section class="panel">
         <h2>Current template</h2>

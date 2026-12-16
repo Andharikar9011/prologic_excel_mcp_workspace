@@ -29,6 +29,8 @@ function showAiFiles(data) {
     { key: "sample", label: "Bundled conveyor template" },
     ...data.uploads.filter((file) => file.kind === "template").map(mappingFileOption),
   ]);
+  aiRfqUpload.textContent = aiRfq.value ? "Change file" : "Upload RFQ";
+  byId("spreadsheet-rfq-file").accept = ".ods,.xls,.xlsb,.xlsm,.xlsx,.xltm,.xltx";
 }
 
 function selectUploadedFile(select, saved) {
@@ -71,37 +73,93 @@ function bindAnalysisUpload(input, button, status, kind, onUploaded) {
 bindAnalysisUpload(aiRfqFile, aiRfqUpload, aiRfqUploadStatus, "rfq", (saved) => selectUploadedFile(aiRfq, saved));
 bindAnalysisUpload(byId("ai-workbook-file"), byId("ai-workbook-upload"), byId("ai-workbook-upload-status"),
   "template", (saved) => selectUploadedFile(aiTemplate, saved));
+bindAnalysisUpload(byId("spreadsheet-rfq-file"), byId("spreadsheet-rfq-upload"),
+  byId("spreadsheet-rfq-status"), "rfq", (saved) => selectUploadedFile(byId("rfq-file"), saved));
 
 function showAiExtraction(result) {
   analysisResult = result;
   window.dispatchEvent(new CustomEvent("costing:extraction", { detail: result }));
   aiExtraction.replaceChildren();
-  for (const item of result.extraction.items) {
-    const section = element("details");
-    section.open = result.extraction.items.length === 1;
-    section.append(element("summary", item.name + (item.proposed_family ? ` · ${item.proposed_family}` : "")));
-    const requirements = element("ul");
-    for (const requirement of item.requirements) {
-      const group = element("li");
-      group.append(element("strong", requirement.label));
-      for (const candidate of requirement.candidates) {
-        const value = candidate.number ?? candidate.text ?? [candidate.minimum, candidate.maximum].join("–");
-        group.append(element("p", [value, candidate.unit, candidate.qualifier === "unspecified" ? "" : candidate.qualifier]
-          .filter(Boolean).join(" ")));
-        for (const citation of candidate.citations) {
-          group.append(element("small", `${citation.location} · ${citation.quote}`), element("br"));
+  for (const [itemIndex, item] of result.extraction.items.entries()) {
+    const section = element("details", undefined, "rfq-item");
+    section.open = itemIndex === 0;
+    const missing = item.requirements.filter((requirement) => requirement.candidates.length !== 1).length;
+    const summary = element("summary");
+    summary.append(element("strong", item.name));
+    summary.append(element("span", `${item.requirements.length} details${missing ? ` · ${missing} need review` : ""}`, "rfq-item-count"));
+    section.append(summary);
+    if (item.proposed_family) section.append(element("p", item.proposed_family, "rfq-item-family"));
+    const table = element("table", undefined, "rfq-extraction-table");
+    const header = table.createTHead().insertRow();
+    for (const label of ["Requirement", "Extracted value", "Status"]) {
+      const heading = element("th", label);
+      heading.scope = "col";
+      header.append(heading);
+    }
+    const body = table.createTBody();
+    const pages = element("div", undefined, "form-grid rfq-extraction-pages");
+    const previous = element("button", "Previous", "secondary");
+    const next = element("button", "Next", "secondary");
+    const count = element("span");
+    previous.type = next.type = "button";
+    pages.append(previous, count, next);
+    let page = 0;
+    const pageSize = 20;
+    function showPage() {
+      body.replaceChildren();
+      for (const requirement of item.requirements.slice(page * pageSize, (page + 1) * pageSize)) {
+        const row = body.insertRow();
+        row.className = requirement.candidates.length === 1 ? "" : "rfq-needs-review";
+        const name = row.insertCell();
+        name.append(element("strong", requirement.label));
+        const value = row.insertCell();
+        if (!requirement.candidates.length) {
+          value.textContent = "Value needed";
+        }
+        for (const candidate of requirement.candidates) {
+          const shown = candidate.number ?? candidate.text ?? `${candidate.minimum}–${candidate.maximum}`;
+          value.append(element("div", [shown, candidate.unit].filter(Boolean).join(" ")));
+          const evidence = element("details");
+          evidence.append(element("summary", "Source and details"));
+          if (candidate.qualifier !== "unspecified") evidence.append(element("p", candidate.qualifier));
+          for (const citation of candidate.citations) {
+            evidence.append(element("p", `${citation.location} · ${citation.quote}`));
+          }
+          value.append(evidence);
+        }
+        const status = row.insertCell();
+        status.textContent = requirement.candidates.length === 1 ? "Found" :
+          requirement.candidates.length ? "Check values" : "Missing";
+        if (requirement.question) {
+          const question = element("details");
+          question.append(element("summary", "Question"), element("p", requirement.question));
+          status.append(question);
         }
       }
-      if (requirement.question) group.append(element("p", requirement.question));
-      requirements.append(group);
+      previous.disabled = page === 0;
+      next.disabled = (page + 1) * pageSize >= item.requirements.length;
+      count.textContent = item.requirements.length
+        ? `${page * pageSize + 1}–${Math.min((page + 1) * pageSize, item.requirements.length)} of ${item.requirements.length}`
+        : "No requirements";
     }
-    for (const citation of item.citations) section.append(element("p", `${citation.location} · ${citation.quote}`));
-    section.append(requirements);
+    previous.addEventListener("click", () => { page--; showPage(); });
+    next.addEventListener("click", () => { page++; showPage(); });
+    showPage();
+    const listing = element("div", undefined, "table-wrap rfq-extraction-list");
+    listing.append(table);
+    section.append(listing);
+    if (item.requirements.length > pageSize) section.append(pages);
+    const sources = element("details");
+    sources.append(element("summary", "Product sources"));
+    for (const citation of item.citations) sources.append(element("p", `${citation.location} · ${citation.quote}`));
+    section.append(sources);
     aiExtraction.append(section);
   }
   updateOptions(aiItem, "Choose a quote item", result.extraction.items.map((item) => ({ key: item.id, label: item.name })));
   if (result.extraction.items.length === 1) aiItem.value = result.extraction.items[0].id;
   aiMapForm.hidden = false;
+  byId("ai-extraction-details").hidden = false;
+  setCostingStep(2, aiMapForm, null);
 }
 
 function workbookDisplayName(templateId) {
@@ -149,6 +207,7 @@ function showAiMapping(result, context) {
   ]);
   const unmatched = item.requirements.filter((field) => !matched.has(field.id));
   aiMapping.replaceChildren();
+  byId("ai-mapping-details").hidden = false;
   aiMapping.append(mappingVersions(result, saveMapping), templateDraftControls(result, context));
   if (result.fields.length || derived.length) aiMapping.append(table);
   if (unmatched.length) {
@@ -163,6 +222,18 @@ function showAiMapping(result, context) {
   if (item.requirements.some((field) => field.candidates.some((candidate) => candidate.number != null))) {
     aiMapping.append(formulaEditor(result, item.requirements, saveMapping, undefined, formulaContext));
   }
+}
+
+function resetAiReview() {
+  aiExtraction.replaceChildren();
+  aiMapping.replaceChildren();
+  const extraction = byId("ai-extraction-details");
+  const mapping = byId("ai-mapping-details");
+  extraction.hidden = mapping.hidden = true;
+  extraction.open = mapping.open = false;
+  clearAiCosting();
+  aiMapForm.hidden = true;
+  setCostingStep(1);
 }
 
 function mappingVersions(mapping, onSave) {
@@ -401,10 +472,7 @@ async function runAiExtraction(context = {}, reuseSaved = false) {
   const current = ++analysisAttempt;
   mappingAttempt++;
   analysisResult = null;
-  aiExtraction.replaceChildren();
-  aiMapping.replaceChildren();
-  clearAiCosting();
-  aiMapForm.hidden = true;
+  resetAiReview();
   aiMappingStatus.textContent = "";
   const button = aiExtractForm.querySelector('button[type="submit"]');
   button.disabled = true;
@@ -451,18 +519,18 @@ window.addEventListener("costing:invalidate", () => {
   analysisAttempt++;
   mappingAttempt++;
   aiMapping.replaceChildren();
+  byId("ai-mapping-details").hidden = true;
   aiMappingStatus.textContent = "Finalize the updated workflow before reviewing it.";
   clearAiCosting();
+  setCostingStep(1);
 });
 aiRfq.addEventListener("change", async () => {
   latestAiGraph = null;
   const current = ++analysisAttempt;
   mappingAttempt++;
   analysisResult = null;
-  aiExtraction.replaceChildren();
-  aiMapping.replaceChildren();
-  clearAiCosting();
-  aiMapForm.hidden = true;
+  resetAiReview();
+  aiRfqUpload.textContent = aiRfq.value ? "Change file" : "Upload RFQ";
   aiStatus.textContent = "";
   aiMappingStatus.textContent = "";
   if (!aiRfq.value) return;
@@ -480,7 +548,9 @@ aiRfq.addEventListener("change", async () => {
 for (const picker of [aiItem, aiTemplate]) picker.addEventListener("change", () => {
   mappingAttempt++;
   aiMapping.replaceChildren();
+  byId("ai-mapping-details").hidden = true;
   clearAiCosting();
+  if (!aiMapForm.hidden) setCostingStep(2, aiMapForm, null);
   aiMappingStatus.textContent = "";
 });
 aiExtractForm.addEventListener("submit", (event) => { event.preventDefault(); runAiExtraction(); });
@@ -513,6 +583,7 @@ async function updateCodexLogin(start = false) {
       unavailable: "Codex is unavailable. Install Codex or set EXCEL_CODEX_BIN, then check again.",
     };
     codexLoginStatus.textContent = labels[state];
+    if (state === "signed_out" || state === "pending") byId("codex-controls").open = true;
     codexSignIn.disabled = ["signed_in", "pending", "unavailable"].includes(state);
     if (state === "pending") codexLoginTimer = setTimeout(updateCodexLogin, 2000);
   } catch (failure) {

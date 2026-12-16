@@ -12,7 +12,9 @@ from excel import workbook_engine
 from excel.approved_inputs import prepare_session, restore_local_link_targets, verify_external_results
 from product_retrieval.registry import workbook_hash
 
+from .catalogs import catalog_action
 from .mappings import template
+from .process_execution import StepResponse, execute_process, record_response, staged_snapshot
 from .runs import current_snapshot, get_run
 
 LOGGER = logging.getLogger(__name__)
@@ -56,7 +58,15 @@ def calculate(request, run, attempt):
         session_id = workbook_engine.load_session(str(source))["session_id"]
         if workbook_hash(source) != digest:
             raise ValueError("The template changed while copying it.")
-        expected = prepare_session(session_id, snapshot, request.app.state.uploads)
+        base, staged = staged_snapshot(snapshot)
+        expected = prepare_session(session_id, base, request.app.state.uploads)
+
+        def publish(status, session_id, result):
+            update_progress(registry, run_id, attempt, status, session_id, result)
+
+        process_steps = execute_process(request, run_id, attempt, snapshot, session_id, staged, publish)
+        if process_steps is None:
+            return
         update_progress(registry, run_id, attempt, "recalculating", session_id)
         response = workbook_engine.recalculate(session_id)
         if not response["success"]:
@@ -83,6 +93,7 @@ def calculate(request, run, attempt):
             raise ValueError(f"Calculated output cells have no value: {', '.join(missing)}.")
         update_progress(registry, run_id, attempt, "completed", result={
             "outputs": outputs, "formula_errors": [],
+            **({"process_steps": process_steps} if process_steps else {}),
             "verified_external": [{"sheet": sheet, "cell": cell, "value": value}
                                   for (sheet, cell), value in expected.items()],
         })
@@ -133,13 +144,17 @@ def start_calculation(request):
         background=BackgroundTask(calculate, request, run, attempt),
     )
 
-def queue_calculation(connection, run_id, *, retry_failed=True):
+
+def queue_calculation(connection, run_id, *, retry_failed=True, resume=False):
     now = datetime.now(timezone.utc)
     cutoff = (now - timedelta(minutes=5)).isoformat()
     existing = connection.execute("SELECT * FROM run_calculations WHERE run_id = ?", (run_id,)).fetchone()
-    if existing and (existing["status"] == "completed"
-                     or existing["status"] == "failed" and not retry_failed
-                     or existing["status"] in ACTIVE and existing["updated_at"] > cutoff):
+    if existing and (
+        existing["status"] == "completed"
+        or (existing["status"] == "paused" and not resume)
+        or (existing["status"] == "failed" and not retry_failed)
+        or (existing["status"] in ACTIVE and existing["updated_at"] > cutoff)
+    ):
         return existing["status"], None
     attempt = uuid4().hex
     connection.execute("""
@@ -148,3 +163,32 @@ def queue_calculation(connection, run_id, *, retry_failed=True):
             status = 'queued', updated_at = excluded.updated_at, session_id = NULL, result_json = NULL
     """, (run_id, attempt, now.isoformat()))
     return "queued", attempt
+
+
+async def resume_calculation(request):
+    tasks = []
+
+    def resume(data):
+        registry = request.app.state.registry
+        run_id = request.path_params["run_id"]
+        run = get_run(request, run_id)
+        if run is None:
+            raise ValueError("Unknown run.")
+        current_snapshot(request, run)
+        with registry.connect() as connection:
+            create_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status, result_json FROM run_calculations WHERE run_id = ?", (run_id,),
+            ).fetchone()
+            if row is None or row["status"] != "paused":
+                raise ValueError("This calculation is no longer waiting for a process decision.")
+            record_response(connection, run_id, json.loads(row["result_json"]), data)
+            status, attempt = queue_calculation(connection, run_id, resume=True)
+            tasks.append((run, attempt))
+        return {"run_id": run_id, "status": status}
+
+    response = await catalog_action(request, StepResponse, resume, 202)
+    if response.status_code == 202 and tasks:
+        response.background = BackgroundTask(calculate, request, *tasks[0])
+    return response

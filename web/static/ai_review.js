@@ -28,12 +28,24 @@ function textField(label, value = "") {
 
 function resolutionLabel(candidate) {
   if (!candidate) return "Needs a value";
+  if (candidate.kind === "workbook") return [candidate.value, candidate.unit, "Workbook value review"].join(" ");
   if (candidate.kind === "formula") return `${candidate.value} ${candidate.unit} · ${candidate.expression}`;
   const value = [candidate.value, candidate.currency, candidate.unit].filter(Boolean).join(" ");
   if (candidate.kind === "manual") return `${value} · Single Value · ${candidate.name}`;
   if (candidate.kind === "supplement") return `${value} · ${candidate.filename} · ${candidate.sheet}!${candidate.cell}`;
   return `${value}${candidate.original_unit !== candidate.unit ? ` · from ${candidate.original_value} ${candidate.original_unit}` : ""}`
     + (candidate.citations?.length ? ` · ${candidate.citations.map((entry) => entry.location).join(", ")}` : "");
+}
+
+function reviewSource(candidate) {
+  if (!candidate) return "";
+  switch (candidate.kind) {
+    case "formula": return "Formula";
+    case "manual": return `Single Value · ${candidate.name}`;
+    case "supplement": return `${candidate.filename} · ${candidate.sheet}!${candidate.cell}`;
+    case "workbook": return "Workbook value review";
+    default: return ["RFQ", ...(candidate.citations || []).map((entry) => entry.location)].join(" · ");
+  }
 }
 
 function retainedReview(previous, mapping, extraction) {
@@ -62,9 +74,10 @@ function showAiCosting(mapping, extraction, context) {
   const previous = reviewController;
   const retained = retainedReview(previous, mapping, extraction);
   clearAiCosting();
-  const panel = element("section", undefined, "subsection");
+  const panel = element("section", undefined, "costing-review-content");
   byId("review-and-resolve").hidden = false;
   openWorkspaceSection("review-and-resolve");
+  setCostingStep(2, byId("review-and-resolve"), null);
   const controls = element("div", undefined, "form-grid");
   const start = element("button", "Review costing inputs");
   start.type = "button";
@@ -79,8 +92,17 @@ function showAiCosting(mapping, extraction, context) {
     rfq_id: extraction.rfq_id, template_id: mapping.template_id, prices: {},
     ai: { proposal_id: mapping.proposal_id, resolutions: {}, destination_units: {}, supplementary_uploads: [], acknowledge_unmapped: false, ...retained },
     ...(graph ? { workflow_id: graph.workflow_id, workflow: graph.plan.workflow } : {}),
+    ...(Object.keys(retained).length && previous.payload.workbook_review ? { workbook_review: previous.payload.workbook_review } : {}),
   };
-  const controller = { payload, panel, status, content, mapping, context };
+  const requirements = extraction.extraction.items.find((item) => item.id === mapping.item_id)?.requirements || [];
+  const controller = { payload, panel, status, content, mapping, context, requirements,
+    ...(Object.keys(retained).length ? { search: previous.search, filter: previous.filter } : {}),
+    saveMapping(edited) {
+      showAiMapping(edited, context);
+      showAiCosting(edited, extraction, context);
+      aiMappingStatus.textContent = `Saved mapping draft v${edited.version}.`;
+    },
+  };
   reviewController = controller;
   start.addEventListener("click", () => refreshAiCosting(controller));
   if (previous?.revision && Object.keys(retained).length) refreshAiCosting(controller);
@@ -99,8 +121,12 @@ async function refreshAiCosting(controller) {
   status.textContent = "Checking saved RFQ values, rates, and workbook dependencies…";
   try {
     const preview = await postJson(controller.reviewUrl || "/api/runs/review",
-      inline ? { item_id: controller.itemId, ai: payload.ai, prices: payload.prices } : payload);
+      inline ? { item_id: controller.itemId, ai: payload.ai, prices: payload.prices, workbook_review: payload.workbook_review } : payload);
     if (!active() || revision !== controller.revision) return;
+    if (!payload.workbook_review) {
+      payload.workbook_review = { keep_remaining: false, choices: {} };
+      return refreshAiCosting(controller);
+    }
     controller.preview = preview;
     if (!inline) {
       content.append(element("p", `RFQ mapping v${controller.mapping.version} · ${preview.mapping_version
@@ -118,9 +144,9 @@ async function refreshAiCosting(controller) {
     ] }));
     status.textContent = preview.blockers.length ? "Resolve the items below before approval." : "Ready for your approval.";
     if (!inline && payload.workflow_id) workflowEvent("approval", status.textContent);
-    const table = element("table");
+    const table = element("table", undefined, "costing-values-table");
     const header = table.createTHead().insertRow();
-    for (const name of ["Workbook input", "Value and source", "Review"]) {
+    for (const name of ["Input", "Value", "Unit", "Source and actions"]) {
       const heading = element("th", name);
       heading.scope = "col";
       header.append(heading);
@@ -130,6 +156,15 @@ async function refreshAiCosting(controller) {
     const filterableRows = [];
     for (const field of preview.fields) {
       const destination = `${field.target_sheet}!${field.target_cell}`;
+      if (field.status === "deferred_to_process") {
+        const row = body.insertRow();
+        row.insertCell().append(element("strong", field.label), element("small", destination));
+        row.insertCell().textContent = "Enter during calculation";
+        row.insertCell().textContent = field.expected_unit;
+        row.insertCell().append(element("p", "Process step"), element("small", field.reason));
+        filterableRows.push({ row, needsAttention: false });
+        continue;
+      }
       draw(field.label, destination, field.expected_unit, field.candidates[0], field.reason, field.alternatives, false, "", field.requires_destination_unit, field.confirmed_destination_unit, field.formula);
     }
     for (const rate of preview.catalog_rates) {
@@ -140,33 +175,99 @@ async function refreshAiCosting(controller) {
     function draw(label, destination, unit, source, reason, alternatives, rate = false, display = "", requiresDestinationUnit = false, confirmedDestinationUnit = "", formula = false) {
       const row = body.insertRow();
       row.insertCell().append(element("strong", label), element("small", destination));
-      row.insertCell().append(element("p", display || resolutionLabel(source)), element("small", reason));
-      const button = element("button", source || display ? "Change value" : "Resolve missing value", "secondary");
+      const value = row.insertCell();
+      value.textContent = rate ? display || "Needs a price" : source?.value ?? "Needs a value";
+      row.insertCell().textContent = unit ? ` ${unit}` : "—";
+      const actions = row.insertCell();
+      if (!rate && source) actions.append(element("p", reviewSource(source)));
+      if (reason) actions.append(element("small", reason));
+      const hasQuickEdit = !inline && !rate && !formula && !requiresDestinationUnit && !reason && unit
+        && source?.value != null && ["rfq", "manual"].includes(source.kind) && Number.isFinite(Number(source.value));
+      if (hasQuickEdit) {
+        const edit = element("button", source.value, "secondary costing-cell-value");
+        edit.type = "button";
+        edit.setAttribute("aria-label", `Edit ${label} in the table`);
+        edit.setAttribute("aria-expanded", "false");
+        const editorRow = body.insertRow();
+        editorRow.hidden = true;
+        const cell = editorRow.insertCell();
+        cell.colSpan = 4;
+        const form = element("form", undefined, "form-grid costing-cell-editor");
+        const number = textField(`Value for ${label}`, source.value);
+        number.input.type = "number";
+        number.input.step = "any";
+        const unitOptions = [...new Set([unit, source.original_unit, ...alternatives.map((item) => item.unit)].filter(Boolean))];
+        const sourceUnit = selectField("Source unit", [...unitOptions.map((option) => [option, option]), ["", "Enter another unit"]]);
+        const customUnit = textField("Other source unit");
+        const updateCustomUnit = () => {
+          customUnit.group.hidden = Boolean(sourceUnit.select.value);
+          customUnit.input.required = !customUnit.group.hidden;
+        };
+        sourceUnit.select.addEventListener("change", updateCustomUnit);
+        updateCustomUnit();
+        const save = element("button", "Save value");
+        save.type = "submit";
+        const cancel = element("button", "Cancel", "secondary");
+        cancel.type = "button";
+        form.append(number.group, sourceUnit.group, customUnit.group, save, cancel);
+        cell.append(form);
+        value.replaceChildren(edit);
+        edit.addEventListener("click", () => {
+          editorRow.hidden = !editorRow.hidden;
+          edit.setAttribute("aria-expanded", String(!editorRow.hidden));
+          if (!editorRow.hidden) number.input.focus();
+        });
+        cancel.addEventListener("click", () => {
+          form.reset();
+          number.input.value = source.value;
+          updateCustomUnit();
+          if (!editorRow.hidden) edit.click();
+          edit.focus();
+        });
+        form.addEventListener("submit", (event) => {
+          event.preventDefault();
+          const enteredUnit = (sourceUnit.select.value || customUnit.input.value).trim();
+          if (!enteredUnit) return;
+          payload.ai.resolutions[destination] = {
+            kind: "manual", name: source.name || label, value: number.input.value, unit: enteredUnit, currency: "",
+          };
+          refreshAiCosting(controller);
+        });
+        filterableRows.push({ row, editorRow, button: edit, needsAttention: false });
+      }
+      const button = element("button", formula && !requiresDestinationUnit ? "Edit formula" :
+        source || display ? "Change value" : "Resolve missing value", "secondary");
       button.type = "button";
       const field = { label, destination, unit, alternatives, rate, requiresDestinationUnit, confirmedDestinationUnit, source, formula };
-      if (inline) {
+      const needsAttention = !source && !display || Boolean(reason);
+      if (inline || formula && !requiresDestinationUnit) {
         const editorRow = body.insertRow();
         editorRow.hidden = true;
         const holder = editorRow.insertCell();
-        holder.colSpan = 3;
-        button.textContent = source || display ? "Edit value" : "Resolve input";
+        holder.colSpan = 4;
+        if (inline && !(formula && !requiresDestinationUnit)) button.textContent = source || display ? "Edit value" : "Resolve input";
         button.setAttribute("aria-expanded", "false");
         button.addEventListener("click", () => {
           editorRow.hidden = !editorRow.hidden;
           button.setAttribute("aria-expanded", String(!editorRow.hidden));
           if (!editorRow.hidden && !holder.hasChildNodes()) openResolution(controller, preview, field, holder);
         });
-        filterableRows.push({ row, editorRow, button, needsAttention: !source && !display || Boolean(reason) });
-        row.insertCell().append(button);
+        filterableRows.push({ row, editorRow, button, needsAttention });
+        actions.append(button);
         return;
       }
       if (!source && !display && (!formula || requiresDestinationUnit)) missing ||= field;
       button.addEventListener("click", () => openResolution(controller, preview, field));
-      row.insertCell().append(button);
+      actions.append(button);
+      if (!hasQuickEdit) filterableRows.push({ row, needsAttention });
     }
     const wrap = element("div", undefined, "table-wrap");
     wrap.append(table);
-    content.append(wrap);
+    content.append(wrap, workbookValueReview(preview, (decision) => {
+      payload.workbook_review = decision;
+      controller.persist?.();
+      refreshAiCosting(controller);
+    }));
     let unmapped;
     if (preview.ai_review.unmapped_requirements.length) {
       const details = unmapped = element("details");
@@ -174,16 +275,15 @@ async function refreshAiCosting(controller) {
       const list = element("ul", undefined, "unmapped-list");
       for (const requirement of preview.ai_review.unmapped_evidence) {
         const item = element("li");
-        if (inline) {
-          const editor = mappingEditor(controller.mapping, {}, requirement.id, undefined, controller.saveMapping, requirement.label);
-          for (const candidate of requirement.candidates) {
-            for (const citation of candidate.citations) editor.append(element("p", `${citation.location} · ${citation.quote}`));
-          }
-          item.append(editor);
-        } else item.textContent = requirement.label;
+        const editor = mappingEditor(controller.mapping, {}, requirement.id, undefined,
+          (edited) => controller.saveMapping(edited), requirement.label);
+        for (const candidate of requirement.candidates) {
+          for (const citation of candidate.citations) editor.append(element("p", `${citation.location} · ${citation.quote}`));
+        }
+        item.append(editor);
         list.append(item);
       }
-      if (inline) details.append(unmappedMappingInstruction());
+      details.append(unmappedMappingInstruction());
       details.append(list);
       const label = element("label", "I reviewed these requirements and will keep them in the audit without writing them to this workbook.");
       const checkbox = element("input");
@@ -203,31 +303,43 @@ async function refreshAiCosting(controller) {
       for (const reason of preview.blockers) blockers.append(element("li", reason));
       content.append(blockers);
     }
-    if (inline) {
-      const filter = selectField("Inputs to show", [["all", "All"], ["attention", "Needs attention"],
-        ["unmapped", "Unmapped requirements"]]);
-      filter.select.value = controller.filter || "all";
-      const sections = controller.addFixes(preview);
-      const empty = element("p", "No matching inputs.");
-      content.prepend(filter.group);
-      const formula = formulaEditor(controller.mapping, controller.requirements, controller.saveMapping, undefined, controller.formulaContext);
-      content.append(empty, formula, sections);
-      function filterRows() {
-        const selection = controller.filter = filter.select.value;
-        for (const entry of filterableRows) {
-          entry.row.hidden = selection === "unmapped" || selection === "attention" && !entry.needsAttention;
-          entry.editorRow.hidden = entry.row.hidden || entry.button.getAttribute("aria-expanded") === "false";
-        }
-        wrap.hidden = !filterableRows.some((entry) => !entry.row.hidden);
-        if (unmapped) {
-          unmapped.hidden = selection === "attention" && payload.ai.acknowledge_unmapped;
-          if (selection === "unmapped") unmapped.open = true;
-        }
-        empty.hidden = !wrap.hidden || Boolean(unmapped && !unmapped.hidden);
-        sections.hidden = selection === "unmapped";
+    const filter = selectField("Inputs to show", [["all", "All"], ["attention", "Needs attention"],
+      ...(unmapped ? [["unmapped", "Unmapped requirements"]] : [])]);
+    filter.select.value = controller.filter || "all";
+    if (!filter.select.value) filter.select.value = "all";
+    const search = textField("Find a value", controller.search || "");
+    search.input.type = "search";
+    search.input.required = false;
+    const filters = element("div", undefined, "form-grid costing-review-filters");
+    filters.append(search.group, filter.group);
+    const empty = element("p", "No matching inputs.");
+    content.insertBefore(filters, wrap);
+    wrap.after(empty);
+    function filterRows() {
+      const selection = controller.filter = filter.select.value;
+      controller.search = search.input.value;
+      const query = controller.search.trim().toLowerCase();
+      for (const entry of filterableRows) {
+        entry.row.hidden = selection === "unmapped" || (selection === "attention" && !entry.needsAttention)
+          || !entry.row.textContent.toLowerCase().includes(query);
+        if (entry.editorRow) entry.editorRow.hidden = entry.row.hidden || entry.button.getAttribute("aria-expanded") === "false";
       }
-      filter.select.addEventListener("change", filterRows);
-      filterRows();
+      wrap.hidden = !filterableRows.some((entry) => !entry.row.hidden);
+      empty.hidden = !wrap.hidden || selection === "unmapped";
+      if (unmapped) {
+        unmapped.hidden = selection === "attention" && payload.ai.acknowledge_unmapped;
+        if (selection === "unmapped") unmapped.open = true;
+      }
+    }
+    search.input.addEventListener("input", filterRows);
+    filter.select.addEventListener("change", filterRows);
+    filterRows();
+    if (controller.requirements.some((item) => item.candidates.some((candidate) => candidate.number != null))) {
+      content.append(formulaEditor(controller.mapping, controller.requirements, (edited) => controller.saveMapping(edited),
+        undefined, controller.formulaContext));
+    }
+    if (inline) {
+      content.append(controller.addFixes(preview));
       controller.persist();
       controller.reviewChanged?.();
       return;
@@ -250,7 +362,7 @@ async function refreshAiCosting(controller) {
         };
         report("engine", "Approved. Run the LibreOffice calculation in AI costing review.");
         content.replaceChildren();
-        showCalculationAction(run.run_id, content, report);
+        showCalculationAction(run.run_id, content, report, preview.process_plan, false, byId("review-and-resolve"));
         loadRunHistory(0);
       } catch (failure) {
         status.textContent = failure.message;
@@ -258,7 +370,10 @@ async function refreshAiCosting(controller) {
         approve.disabled = false;
       }
     });
-    content.append(approve);
+    const footer = element("div", undefined, "costing-review-actions");
+    footer.append(approve);
+    content.append(footer);
+    setCostingStep(2, byId("review-and-resolve"), preview.blockers.length ? null : footer);
     if (missing && !controller.prompted) {
       controller.prompted = true;
       openResolution(controller, preview, missing);
@@ -295,7 +410,8 @@ function openResolution(controller, preview, field, holder) {
       dialog.insertBefore(element("p", `${citation.location} · ${citation.quote}`), actions);
     }
     const destination = controller.mapping.fields.find((entry) => `${entry.sheet}!${entry.cell}` === field.destination);
-    if (destination) dialog.append(mappingEditor(controller.mapping, {}, destination.requirement_id, destination, controller.saveMapping));
+    if (destination) dialog.append(mappingEditor(controller.mapping, {}, destination.requirement_id, destination,
+      (edited) => controller.saveMapping(edited)));
   } else {
     heading.id = "resolution-dialog-title";
     dialog.setAttribute("aria-labelledby", heading.id);
@@ -330,7 +446,8 @@ function openResolution(controller, preview, field, holder) {
   if (field.formula) {
     if (field.source) content.append(element("p", resolutionLabel(field.source)));
     const calculated = controller.mapping?.derived_fields?.find((entry) => `${entry.sheet}!${entry.cell}` === field.destination);
-    if (holder && calculated) content.append(formulaEditor(controller.mapping, controller.requirements, controller.saveMapping, calculated, controller.formulaContext));
+    if (holder && calculated) content.append(formulaEditor(controller.mapping, controller.requirements,
+      (edited) => controller.saveMapping(edited), calculated, controller.formulaContext));
     else content.append(element("p", "To change this calculated value, edit its formula in the workbook mapping draft."));
     return;
   }

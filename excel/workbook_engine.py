@@ -152,7 +152,7 @@ def update_cells(session_id: str, sheet_name: str, updates: dict[str, Any]) -> d
     return {"session_id": session_id, "sheet": sheet_name, "updated": changed}
 
 
-def recalculate(session_id: str) -> dict[str, Any]:
+def recalculate(session_id: str, *, checkpoint_cells=None) -> dict[str, Any]:
     path = _session_path(session_id)
     if not path.exists():
         raise FileNotFoundError(f"Unknown session: {session_id}")
@@ -200,9 +200,12 @@ def recalculate(session_id: str) -> dict[str, Any]:
                 for (sheet, cell), formula in formulas.items() if EXTERNAL_REF_RE.search(formula)
             ]
             warnings = ["External workbook references require human verification."] if external else []
-            if errors:
+            blocking_errors = errors if checkpoint_cells is None else [
+                error for error in errors if (error["sheet"], error["cell"]) in checkpoint_cells
+            ]
+            if blocking_errors:
                 return {"success": False, "error": "Recalculation produced Excel errors.",
-                        "formula_errors": errors, "external_references": external, "warnings": warnings}
+                        "formula_errors": blocking_errors, "external_references": external, "warnings": warnings}
             recalculated.replace(path)
         except Exception as exc:
             return {"success": False, "error": f"Could not validate recalculated workbook: {exc}"}

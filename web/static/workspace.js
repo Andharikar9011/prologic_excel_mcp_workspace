@@ -33,7 +33,7 @@ function installWorkspacePanels() {
     content.append(...contents);
     panel.replaceChildren(header, content);
     workspacePanels.set(panel, setOpen);
-    setOpen(["workflow", "ai-analysis", "review-and-resolve", "rfq-job-review", "price-review", "calculate-section"].includes(panel.id));
+    setOpen(["workflow", "ai-analysis", "review-and-resolve", "price-review", "calculate-section"].includes(panel.id));
     toggle.addEventListener("click", () => setOpen(content.hidden));
   });
 }
@@ -52,6 +52,52 @@ document.addEventListener("click", (event) => {
   if (id) openWorkspaceSection(id);
 });
 window.addEventListener("hashchange", () => openWorkspaceSection(location.hash.slice(1)));
+
+const costingStepButtons = [...document.querySelectorAll("[data-costing-step]")];
+const costingResult = byId("costing-result");
+const costingActions = byId("costing-result-actions");
+let costingReviewTarget;
+let costingApprovalTarget;
+
+function setCostingStep(step, reviewTarget = costingReviewTarget, approvalTarget = costingApprovalTarget) {
+  costingReviewTarget = step === 1 ? undefined : reviewTarget;
+  costingApprovalTarget = step === 1 ? undefined : approvalTarget;
+  if (step < 4) {
+    costingResult.hidden = true;
+    costingActions.replaceChildren();
+  }
+  for (const button of costingStepButtons) {
+    const number = Number(button.dataset.costingStep);
+    button.disabled = number === 2 ? !costingReviewTarget : number === 3 ? !costingApprovalTarget : number === 4 && step !== 4;
+    button.classList.toggle("step-complete", number < step);
+    if (number === step) button.setAttribute("aria-current", "step");
+    else button.removeAttribute("aria-current");
+  }
+}
+
+for (const [index, button] of costingStepButtons.entries()) {
+  button.addEventListener("click", () => {
+    const target = [byId("ai-analysis"), costingReviewTarget, costingApprovalTarget, costingResult][index];
+    if (!target?.isConnected) return;
+    openWorkspaceSection(target);
+    target.scrollIntoView({ block: "start" });
+    if (index === 0) {
+      byId("ai-rfq-upload").focus({ preventScroll: true });
+    } else {
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    }
+  });
+}
+
+function showCostingDownload(message, ...actions) {
+  const firstResult = costingResult.hidden;
+  byId("costing-result-status").textContent = message;
+  costingActions.replaceChildren(...actions);
+  costingResult.hidden = false;
+  if (firstResult) openWorkspaceSection(costingResult);
+  setCostingStep(4);
+}
 
 async function api(path, options) {
   const response = await fetch(path, options);
@@ -588,6 +634,7 @@ for (const picker of [mappingTemplate, byId("rfq-file")]) {
     rfqEditor.replaceChildren();
     rfqStatus.textContent = "";
     clearPriceReview();
+    if (picker.id === "rfq-file") setCostingStep(1);
   });
 }
 rfqForm.addEventListener("submit", async (event) => {
@@ -607,6 +654,7 @@ rfqForm.addEventListener("submit", async (event) => {
     if (graphExecution) workflowEvent("approval", "RFQ extracted. Review field values and any catalog prices below.");
     renderRfqEditor(report, templateId);
     openPriceReview(report, templateId);
+    setCostingStep(2, byId("rfq-results"), byId("calculate-section"));
     const flagged = report.fields.filter((field) => field.status !== "ready_for_review").length;
     const mapping = report.mapping_version ? `Mapping v${report.mapping_version}` : "Template starter mapping";
     rfqStatus.textContent = `${report.rfq.filename} v${report.rfq.version} · ${mapping} · ${flagged} flagged field(s)`;
@@ -756,7 +804,8 @@ function renderRunReview(review, payload, approvals) {
   runDetails.replaceChildren();
   addRunSection("RFQ inputs", review.fields.map((field) => {
     const candidate = field.candidates[0];
-    const value = field.status === "ready_for_review" ? `${candidate.value} ${candidate.unit}`.trim() : "Needs review";
+    const value = field.status === "ready_for_review" ? `${candidate.value} ${candidate.unit}`.trim() :
+      field.status === "deferred_to_process" ? "Enter during the process" : "Needs review";
     return `${field.label}: ${value} · ${field.target_sheet}!${field.target_cell}`;
   }));
   addRunSection("External dependencies", review.external.map((item) => {
@@ -806,11 +855,11 @@ function renderRunReview(review, payload, approvals) {
       const result = await postJson("/api/runs/approve", { ...payload, fingerprint: review.fingerprint });
       runStatus.textContent = `Run ${result.run_id} approved and ready for calculation.`;
       if (graphExecution) workflowEvent("engine", "Approved. Run the LibreOffice calculation below.", {runId: result.run_id});
-      showCalculationAction(result.run_id);
+      showCalculationAction(result.run_id, runDetails, undefined, review.process_plan, false, byId("rfq-results"));
       loadRunHistory(0);
     });
   });
-  runDetails.append(form);
+  runDetails.append(workbookValueReview(review, (workbook_review) => loadRunReview({ ...payload, workbook_review })), form);
 }
 
 async function loadRunReview(payload) {
@@ -826,6 +875,9 @@ async function loadRunReview(payload) {
       api(`/api/rfq/prices?${query}`),
     ]);
     if (priceContext !== context || scope !== workflowRevision) return;
+    if (!payload.workbook_review) {
+      return loadRunReview({ ...payload, workbook_review: { keep_remaining: false, choices: {} } });
+    }
     renderRunReview(review, payload, approvals);
     if (graphExecution) workflowEvent("approval", review.blockers.length ? "Resolve the decisions listed in the review." : "Calculation inputs are ready for approval.");
     runStatus.textContent = review.blockers.length
@@ -848,23 +900,28 @@ byId("run-review").addEventListener("click", () => {
 
 function showCalculationAction(runId, container = runDetails, report = (stage, message) => {
   if (container === runDetails && graphExecution) workflowEvent(stage, message, {runId});
-}) {
+}, processPlan, paused = false, reviewTarget) {
   const panel = element("section", undefined, "subsection");
-  const button = element("button", "Run LibreOffice calculation");
+  const calculateLabel = reviewTarget ? "Calculate workbook" : "Run LibreOffice calculation";
+  const button = element("button", paused ? "Open paused process step" : calculateLabel);
   button.type = "button";
   const status = element("p");
   status.setAttribute("role", "status");
   const diagnostics = element("ul");
   const path = `/api/runs/${runId}/calculate`;
+  if (processPlan) panel.append(processPlanSummary(processPlan));
   panel.append(button, status, diagnostics);
   container.append(panel);
-  button.addEventListener("click", async () => {
+  if (reviewTarget) setCostingStep(3, reviewTarget, panel);
+  button.addEventListener("click", () => monitor(!paused));
+
+  async function monitor(start) {
     button.disabled = true;
     status.classList.remove("error");
     status.textContent = "Starting calculation…";
     diagnostics.replaceChildren();
     try {
-      await postJson(path, {});
+      if (start) await postJson(path, {});
       while (panel.isConnected) {
         const state = await api(path);
         const captions = {
@@ -875,6 +932,9 @@ function showCalculationAction(runId, container = runDetails, report = (stage, m
           status.textContent = `Run ${runId} calculated and validated.`;
           report("output", "Calculation completed. Your files are ready.");
           panel.append(downloadActions(runId));
+          if (reviewTarget && costingApprovalTarget === panel) {
+            showCostingDownload(`Run ${runId} is ready.`, ...downloadActions(runId, "Download workbook").children);
+          }
           if (container === runDetails) loadRunHistory(0);
           for (const [sheet, cells] of Object.entries(state.result.outputs)) {
             for (const [cell, result] of Object.entries(cells)) {
@@ -889,7 +949,18 @@ function showCalculationAction(runId, container = runDetails, report = (stage, m
           }
           throw new Error(state.result?.error || "Calculation failed.");
         }
-        status.textContent = captions[state.status] || state.status;
+        if (state.status === "paused") {
+          status.textContent = "Waiting for your response.";
+          const checkpoint = processCheckpointForm(runId, state.result, () => {
+            checkpoint.remove();
+            monitor(false);
+          });
+          panel.append(checkpoint);
+          report("engine", status.textContent);
+          return;
+        }
+        const step = state.result?.process_step;
+        status.textContent = step ? `Step ${step.step} of ${step.total} · ${step.title}` : captions[state.status] || state.status;
         report("engine", status.textContent);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
@@ -897,15 +968,17 @@ function showCalculationAction(runId, container = runDetails, report = (stage, m
       status.textContent = failure.message;
       status.classList.add("error");
       report("error", failure.message);
+      paused = false;
+      button.textContent = calculateLabel;
       button.disabled = false;
     }
-  });
+  }
 }
 
-function downloadActions(runId) {
+function downloadActions(runId, workbookLabel = "Download Excel") {
   const actions = element("div", undefined, "form-grid");
   for (const [kind, label] of [
-    ["workbook", "Download Excel"], ["audit", "Download audit JSON"], ["bundle", "Download complete ZIP"],
+    ["workbook", workbookLabel], ["audit", "Download audit JSON"], ["bundle", "Download complete ZIP"],
   ]) {
     const link = element("a", label, "download-link");
     link.href = `/api/runs/${runId}/download/${kind}`;
@@ -942,7 +1015,7 @@ function renderHistoryRun(run) {
   if (run.status === "completed") {
     panel.append(downloadActions(run.run_id));
   } else {
-    showCalculationAction(run.run_id, panel);
+    showCalculationAction(run.run_id, panel, undefined, undefined, run.status === "paused");
   }
   return panel;
 }

@@ -456,3 +456,64 @@ def test_formula_functions_constants_and_material_units():
         source("sqrt(-1)")
     with pytest.raises(ValueError, match="dimensionless whole"):
         source("factorial(2.5)")
+
+
+def test_process_plan_is_reviewed_versioned_and_bound_to_saved_workflow(tmp_path):
+    from rfq_analysis.process_contracts import ProcessSteps
+
+    class DemoProvider:
+        def propose_process_plan(self, evidence, worksheets, fields):
+            assert evidence[0]["text"] == "Confirm the conveyor length."
+            assert worksheets == ["Input"]
+            return ProcessSteps.model_validate({"steps": [{
+                "title": "Confirm conveyor length", "action": "Check the value before updating the workbook.",
+                "writes": [{"sheet": "Input", "cell": "C1"}],
+                "citations": [{"location": "line 1", "quote": "Confirm the conveyor length."}],
+            }]})
+
+    async def exercise():
+        app = create_app(SourceRegistry(tmp_path / "catalog.db", tmp_path / "sources"))
+        app.state.analysis_provider = DemoProvider()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            async def post(path, content, expected):
+                response = await client.post(path, json=content)
+                assert response.status_code == expected, response.text
+                return response.json()
+
+            async def upload(kind, filename, data):
+                reply = await client.post("/api/uploads", params={"kind": kind, "filename": filename}, content=data,
+                                          headers={"Content-Type": "application/octet-stream"})
+                assert reply.status_code == 201, reply.text
+                return reply.json()["upload_id"]
+
+            instructions = await upload("instructions", "procedure.txt", b"Confirm the conveyor length.")
+            template_id = await upload("template", "conveyor.xlsx", workbook_bytes("m"))
+            refs = {"instructions": instructions, "template": template_id}
+            kinds = ("rfq", "template", "instructions", "analyzer", "approval", "engine", "output")
+            edges = (("rfq", "analyzer"), ("template", "analyzer"), ("instructions", "analyzer"),
+                     ("analyzer", "approval"), ("approval", "engine"), ("engine", "output"))
+            saved = await post("/api/workflows?reusable=1", {
+                "name": "Slat process example",
+                "nodes": [{"id": kind, "kind": kind, "x": 0, "y": 0, "ref": refs.get(kind, "")} for kind in kinds],
+                "edges": [{"source": source, "target": target} for source, target in edges],
+            }, 201)
+            path = f'/api/workflows/{saved["workflow_id"]}/process-plan'
+            setup = (await client.get(path)).json()
+            assert setup["instructions"]["version"] == 1
+            assert setup["approved"] is None
+            proposal = await post(path + "/propose", {}, 200)
+            approval = {
+                **proposal, "expected_version": 0, "instructions_sha256": setup["instructions"]["sha256"],
+                "template_sha256": setup["template_sha256"],
+            }
+            step = approval["steps"][0]
+            step["writes"][0]["cell"] = "C3"
+            await post(path, approval, 400)
+            step["writes"][0]["cell"] = "C1"
+            assert (await post(path, approval, 201))["version"] == 1
+            await post(path, approval, 400)
+            reopened = (await client.get(path)).json()
+            assert reopened["approved"]["steps"] == approval["steps"]
+            assert reopened["approved"]["version"] == 1
+
+    asyncio.run(exercise())

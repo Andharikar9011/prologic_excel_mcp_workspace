@@ -169,7 +169,7 @@ def test_compare_two_conveyor_demo_rfqs(tmp_path, monkeypatch):
             instructions = await client.post(
                 "/api/uploads", params={"kind": "instructions", "filename": "demo-process.txt"},
                 headers={"Content-Type": "application/octet-stream"},
-                content=b"Use the reviewed conveyor demo mapping for this test.",
+                content=b"Enter the reviewed slat length, then verify the motor power for this demo.",
             )
             assert instructions.status_code == 201
             instructions_id = instructions.json()["upload_id"]
@@ -183,9 +183,19 @@ def test_compare_two_conveyor_demo_rfqs(tmp_path, monkeypatch):
             }, 200)
             for suffix in ("002", "003"):
                 path = DEMO / f"DEMO_RFQ-{suffix}_Conveyor_and_Motor.xlsx"
+                rfq_bytes = BytesIO(path.read_bytes())
+                if suffix == "002":
+                    with BytesIO() as edited:
+                        book = load_workbook(rfq_bytes)
+                        try:
+                            book["RFQ"]["B4"] = None
+                            book.save(edited)
+                            rfq_bytes = BytesIO(edited.getvalue())
+                        finally:
+                            book.close()
                 uploaded = await client.post(
                     "/api/uploads", params={"kind": "rfq", "filename": path.name},
-                    headers={"Content-Type": "application/octet-stream"}, content=path.read_bytes(),
+                    headers={"Content-Type": "application/octet-stream"}, content=rfq_bytes.getvalue(),
                 )
                 assert uploaded.status_code == 201, uploaded.text
                 rfq_id = uploaded.json()["upload_id"]
@@ -210,23 +220,78 @@ def test_compare_two_conveyor_demo_rfqs(tmp_path, monkeypatch):
                 workflow_id = saved["workflow_id"]
                 reopened = await client.get(f"/api/workflows/{workflow_id}")
                 assert reopened.json()["plan"] == saved["plan"]
+                process_url = f"/api/workflows/{workflow_id}/process-plan"
+                source = (await client.get(process_url)).json()
+                citation = [{"location": "line 1", "quote": "Enter the reviewed slat length, then verify the motor power for this demo."}]
+                slat = {"sheet": "Slat Conveyor_Costing_Summary", "cell": "H13"}
+                process = await post(process_url, {
+                    "expected_version": 0, "instructions_sha256": source["instructions"]["sha256"],
+                    "template_sha256": source["template_sha256"], "steps": [
+                        {"title": "Enter slat length", "action": "Use the reviewed length.", "writes": [slat],
+                         "reads": [{"sheet": "Calculation sheet", "cell": "E9"}], "citations": citation},
+                        {"title": "Verify motor power", "action": "Review the motor power shown.",
+                         "reads": [{"sheet": "Calculation sheet", "cell": "E74"}], "citations": citation,
+                         "decision": "Confirm the motor power for this demo." if suffix == "002" else ""},
+                    ],
+                }, 201)
+                assert process["version"] == 1
                 context = {key: saved["plan"][key] for key in ("template_id", "rfq_id", "workflow")}
                 context["workflow_id"] = workflow_id
+                context["workbook_review"] = {"keep_remaining": True}
                 review = await post("/api/runs/review", context, 200)
                 assert review["blockers"] == []
+                assert review["process_plan"]["instructions"]["filename"] == "demo-process.txt"
+                assert review["process_plan"]["version"] == 1
                 approved = await post("/api/runs/approve", {**context, "fingerprint": review["fingerprint"]}, 201)
                 run_path = f'/api/runs/{approved["run_id"]}'
                 await post(run_path + "/calculate", {}, 202)
+                if suffix == "002":
+                    target = "Slat Conveyor_Costing_Summary!H13"
+                    pending = (await client.get(run_path + "/calculate")).json()
+                    assert pending["status"] == "paused", pending
+                    assert pending["result"]["process_step"]["step"] == 1
+                    assert pending["result"]["missing_values"] == [target]
+                    assert pending["result"]["input_units"][target] == "mm"
+                    assert pending["result"]["reads"] == [{"cell": "Calculation sheet!E9", "value": 12}]
+                    assert (await post(run_path + "/calculate", {}, 200))["status"] == "paused"
+                    assert (await client.get(run_path + "/download/workbook")).status_code == 409
+                    values = {target: {"action": "change", "kind": "number", "value": "950"}}
+                    await post(run_path + "/resume", {"step": 2, "values": values}, 400)
+                    await post(run_path + "/resume", {
+                        "step": 1, "values": {target: {"action": "change", "kind": "text", "value": "950"}},
+                    }, 400)
+                    await post(run_path + "/resume", {"step": 1, "values": values}, 202)
+                    pending = (await client.get(run_path + "/calculate")).json()
+                    assert pending["status"] == "paused", pending
+                    assert pending["result"]["process_step"]["step"] == 2
+                    assert pending["result"]["completed_steps"][0]["writes"][target]["value"] == "950"
+                    assert round(pending["result"]["reads"][0]["value"], 2) == 23.42
+                    await post(run_path + "/resume", {"step": 2}, 400)
+                    await post(run_path + "/resume", {"step": 2, "confirmed": True, "note": "Reviewed demo motor power."}, 202)
                 result = (await client.get(run_path + "/calculate")).json()
                 assert result["status"] == "completed", result
-                assert (await client.get(run_path + "/download/bundle")).status_code == 200
+                bundle = await client.get(run_path + "/download/bundle")
+                assert bundle.status_code == 200
+                with ZipFile(BytesIO(bundle.content)) as archive:
+                    audit = json.loads(archive.read(f'costing-run-{approved["run_id"]}-audit.json'))
+                    workbook = load_workbook(BytesIO(archive.read(audit["artifacts"]["workbook"]["filename"])))
+                    try:
+                        assert workbook[slat["sheet"]][slat["cell"]].value == (950 if suffix == "002" else 1000)
+                        assert workbook["Calculation sheet"]["E74"].data_type == "f"
+                    finally:
+                        workbook.close()
+                assert audit["approved_inputs"]["process_plan"] == review["process_plan"]
+                steps = audit["calculation"]["process_steps"]
+                assert [step["step"] for step in steps] == [1, 2]
+                if suffix == "002":
+                    assert steps[1]["confirmed"]
+                    assert steps[1]["note"] == "Reviewed demo motor power."
             runs = (await client.get("/api/runs")).json()["runs"]
             first, second = reversed(runs)
-            for run, expected in [(first, (950, 23.42, 4836776.36)), (second, (1000, 26.09, 4892825.36))]:
-                assert float(next(item["value"] for item in run["inputs"] if item["cell"] == "H13")) == expected[0]
+            for run, expected in [(first, (23.42, 4836776.36)), (second, (26.09, 4892825.36))]:
                 outputs = run["result"]["outputs"]
-                assert round(outputs["Calculation sheet"]["E74"]["value"], 2) == expected[1]
-                assert round(outputs["Slat Conveyor_Costing_Summary"]["L23"]["value"], 2) == expected[2]
+                assert round(outputs["Calculation sheet"]["E74"]["value"], 2) == expected[0]
+                assert round(outputs["Slat Conveyor_Costing_Summary"]["L23"]["value"], 2) == expected[1]
 
     asyncio.run(exercise())
     assert workbook_hash(SAMPLE) == before
@@ -239,7 +304,16 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
     sessions.mkdir()
     monkeypatch.setattr(workbook_engine, "SESSION_DIR", sessions)
     app = create_app(SourceRegistry(tmp_path / "catalog.db", tmp_path / "sources"))
-    template_data = workbook_bytes("mm")
+    source_book = load_workbook(BytesIO(workbook_bytes("mm")))
+    sheet = source_book["Input"]
+    sheet["C5"] = 3
+    sheet["C6"] = 4
+    sheet["C7"] = "=SUM(C5:C6,C8)"
+    source_book.create_sheet("Summary")["B1"] = "=Input!C7+Input!C5"
+    file = BytesIO()
+    source_book.save(file)
+    source_book.close()
+    template_data = file.getvalue()
 
     async def exercise():
         transport = httpx.ASGITransport(app=app)
@@ -259,6 +333,7 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
             rfq = await upload("rfq", "requirements.txt", b"EMS job\nPitch: 300 mm\nNominal load: 450 kg\nPeak load: 700 kg\nNumber of stations: 7\n")
             await post("/api/mappings/draft", {"template_id": template, "fields": [
                 {"label": "Total", "sheet": "Input", "cell": "C3", "role": "output"},
+                {"label": "Workbook inputs total", "sheet": "Summary", "cell": "B1", "role": "output"},
                 {"label": "Carrier rate", "sheet": "Input", "cell": "C4", "role": "rate", "unit": "each"},
             ]}, 201)
             extraction = await post(f"/api/analysis/rfqs/{rfq}/extractions", {"provider": "test", "items": [
@@ -319,6 +394,16 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
             context["ai"]["resolutions"]["Input!C2"] = manual
             assert (await post("/api/runs/review", context))["blockers"] == pending["blockers"]
             context["ai"]["destination_units"] = {"Input!C2": "kg"}
+            context["workbook_review"] = {"keep_remaining": True, "choices": {
+                "Input!C5": {"action": "keep"},
+                "Input!C6": {"action": "change", "value": "10", "kind": "number"},
+            }}
+            inspected = await post("/api/runs/review", context)
+            discovered = {entry["key"]: entry for entry in inspected["workbook_inputs"]}
+            assert "Input!C7" not in discovered
+            assert discovered["Input!C8"]["kind"] == "blank"
+            assert discovered["Input!C5"]["value"] == 3 and discovered["Input!C5"]["decision"] == "keep"
+            assert discovered["Input!C6"]["value"] == 4 and discovered["Input!C6"]["decision"] == "change"
             rfq_choice = {"kind": "rfq", "candidate": 1}
             for choice, extras, expected in ((cited, [supplement, other], 2620), (manual, [], 2870),
                                              (rfq_choice, [], 2820)):
@@ -338,6 +423,10 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
                     audit = json.loads(bundle.read(f'costing-run-{run["run_id"]}-audit.json'))
                     workbook = bundle.read(f'costing-run-{run["run_id"]}.xlsx')
                 approved = audit["approved_inputs"]
+                decisions = approved["workbook_values"]["decisions"]
+                assert [(entry["key"], entry["action"], entry["original_value"]) for entry in decisions] == [
+                    ("Input!C5", "keep", 3), ("Input!C6", "change", 4),
+                ]
                 assert {source["upload_id"] for source in approved["ai_review"]["supplementary_sources"]} == set(extras)
                 approved_cells = {field["target_cell"]: field for field in approved["fields"]}
                 assert approved_cells["C1"]["candidates"][0] == calculated
@@ -359,6 +448,10 @@ def test_ai_costing_approval_and_both_missing_value_sources(tmp_path, monkeypatc
                     assert values["Input"]["C4"].value == 125
                     assert formulas["Input"]["C1"].value == 2120
                     assert formulas["Input"]["C3"].value == "=SUM(C1:C2)"
+                    assert formulas["Input"]["C7"].value == "=SUM(C5:C6,C8)"
+                    assert values["Input"]["C5"].value == 3
+                    assert values["Input"]["C6"].value == 10
+                    assert values["Summary"]["B1"].value == 16
                 finally:
                     values.close()
                     formulas.close()

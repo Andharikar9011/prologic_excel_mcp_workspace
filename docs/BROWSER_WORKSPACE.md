@@ -9,9 +9,14 @@ The browser app loads the same catalog database as the MCP server. Both use `EXC
 
 Start in **Workflow Designer**. Upload the supporting sheets, connect the nodes, and choose **Save reusable workflow** to keep the design in the local **Workflow library** before attaching an RFQ. To run the saved design directly, open it, pick an RFQ on its RFQ node, and click **Finalize Workflow**. Use **Run with Codex** or **Run workflow** to open the corresponding review section below the designer.
 
-The **Analyze RFQ** section opens the review when a mapping is ready. Approval, calculation, and downloads appear in that review as the run progresses. **Spreadsheet RFQ** gives access to the structured Excel flow on the same page.
+The bar below Workflow Designer shows **Upload RFQ**, **Review values**, **Approve and calculate**, and **Download workbook**. Select an available step to jump to its controls on the same page.
 
-Expand **Maintenance** for template mapping, supplementary dependencies, workspace files, catalog tools, run history, and comparison. The section headers let you collapse areas while you work.
+1. Choose **Upload RFQ** or select a file already in the workspace. Select **Read RFQ with Codex**, choose the product and costing workbook, and propose the workbook mapping. For a structured Excel RFQ, open **Spreadsheet RFQ** to upload the file and read its rows.
+2. Open **Review values**. Use **Find a value** and **Needs attention** to narrow the list. Click an editable number in the table to change it, then select a source unit or enter another unit. Use the row’s source options when you need cited RFQ data, a catalog price, or a supplementary workbook. Expand **Workbook mapping and formulas** for mapping versions and additional destinations.
+3. Approve the reviewed inputs and select **Calculate workbook**. Respond to any required process step on the same page.
+4. Open **Download workbook** for the latest successful workbook and audit, or for the RFQ ZIP once at least one product is complete and the job is idle. Multi-product runs also keep individual download links on the product cards.
+
+Expand **Advanced setup** for template mapping, supplementary dependencies, workspace files, catalog tools, run history, and comparison. The **Maintenance** link in the header opens that section.
 
 ## Task 02
 
@@ -166,7 +171,7 @@ The workspace retries once with details from the validator. If the retry fails, 
 
 ### Sign in to Codex from the workspace
 
-On the computer running the workspace, open **AI RFQ analysis** and click **Sign in with ChatGPT**. Codex opens its official sign-in page in your browser. Complete sign-in there and return to the costing workspace. The panel updates automatically and you can start **Run with Codex** once signed in. Codex manages its saved session. The costing workspace displays sign-in status and has no password field.
+On the computer running the workspace, expand **Codex sign-in** under **Analyze RFQ** and click **Sign in with ChatGPT**. Codex opens its official sign-in page in your browser. Complete sign-in there and return to the costing workspace. The panel updates automatically and you can start **Run with Codex** once signed in.
 
 If Codex proposes a destination unit the workbook cannot verify, confirm the actual workbook unit in the same review dialog. You can confirm the unit and enter or select the source value together. The approved run records the confirmation separately from the source unit.
 
@@ -189,3 +194,25 @@ Select the destination **Workbook** and **Worksheet**, then choose the row and c
 Use **+ Add destination** to apply the expression to more cells. In a multi-product RFQ job, propose a mapping for each product first. The workbook dropdown then includes the other mapped products in that job. Select the intended product and workbook for each destination. **Save formula mapping** validates all destinations together and shows the result in each workbook's units. Use the **Function** picker for `add`, `subtract`, `multiply`, `divide`, `square`, `sqrt`, `cube`, `cbrt`, and `factorial`. Arithmetic operators and parentheses also work. The **Constant** picker includes π, τ, Euler’s number, the golden ratio, standard gravity, and the speed of light. Use **Custom or material constants → Add Young’s modulus** to enter the verified value for the chosen material in your specified unit.
 
 Review the result before approval. The run writes the approved numeric result and records the expression, variable values, constants, units, and citations in the audit.
+
+### Approve a workflow’s process instructions
+
+Upload the instructions as **Process instructions** in **Workflow Designer**, attach the file to the analyzer, and save the workflow. Open **Process instructions and approved steps** below the designer. Use **Propose process steps** or **Add step**, then review the order, instructions, cited evidence, and any cell references or decisions. Select **Approve and save process plan** to keep the reviewed version with the workflow.
+
+The saved workflow reopens with the approved plan and the attached file version. The approved steps appear before workbook generation and are included in the run audit.
+
+When a decision depends on an intermediate result, place the step that reads and confirms that result before the step that writes the chosen input.
+
+### Review values already in the workbook
+
+Open **Review workbook values** in the costing review. This list shows the inputs used by workbook formulas, with their sheet, cell, and current value. Use the search and filters to find a specific address or show blank cells. Formula cells are protected and skipped as editable inputs, including when another formula references them.
+
+Choose **Keep workbook value**, enter a replacement, or select **Keep remaining workbook values** after reviewing the list. Enter a planned blank input here or supply it when the run reaches that step. The costing audit records the workbook value decisions and the calculation applies replacements to the workbook copy. References whose destinations can only be determined during calculation appear under **Formula references to check manually**.
+
+### Continue a paused costing run
+
+Start the calculation after approving the costing inputs. The run applies each step’s approved values and calculates the formula cells the step reads. When it pauses, follow the displayed instruction and enter the requested values in the workbook’s units. Select **Save and resume**. If the step requires a decision, review the displayed cell values, confirm the decision, and select **Save and resume** again. Instructions that have no workbook cells or explicit decision are presented for manual confirmation.
+
+After reloading the page, choose **Maintenance → Run history**, expand the paused run, and select **Open paused process step**. In a multi-product job, open the saved job and continue on the paused product’s card. Each product runs through its own approved steps.
+
+When you resume, the run reapplies the recorded changes to a fresh copy of the approved template. Once final validation passes, download the workbook and audit. The audit includes the completed steps, cell values read or written, and decision notes. Catalog prices still use their separate price approval.

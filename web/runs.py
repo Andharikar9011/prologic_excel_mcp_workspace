@@ -17,9 +17,11 @@ from .catalogs import catalog_action
 from .dependencies import dependency_report, resolve_dependency
 from .graphs import Graph, build_plan, get_graph
 from .mappings import get_mapping_draft
+from .process_plans import approved_process_plan
 from .prices import create_schema as create_price_schema
 from .rfq import ExtractionRequest, review_rfq
 from .rfq_jobs import assigned_product
+from .workbook_values import WorkbookReview, apply_workbook_review
 
 
 class WorkflowSources(BaseModel):
@@ -40,6 +42,7 @@ class RunReview(ExtractionRequest):
     workflow_id: str | None = Field(default=None, max_length=64)
     ai: AiReview | None = None
     job_product: JobProduct | None = None
+    workbook_review: WorkbookReview | None = None
 
 
 class RunApproval(RunReview):
@@ -227,10 +230,35 @@ def build_review(request, data):
         snapshot["connected_sources"] = connected
     if data.workflow_id:
         snapshot["workflow_id"] = data.workflow_id
+        process_plan = approved_process_plan(request, data.workflow_id, draft["template_sha256"])
+        if process_plan:
+            snapshot["process_plan"] = process_plan
     if data.job_product:
         snapshot["job_product"] = data.job_product.model_dump()
+    workbook_inputs = apply_workbook_review(request, data, snapshot) if data.workbook_review is not None else None
+    if process_plan := snapshot.get("process_plan"):
+        stage_inputs = {(cell["sheet"], cell["cell"].upper()) for step in process_plan["steps"] for cell in step["writes"]}
+        for output in snapshot["outputs"]:
+            if (output["sheet"], output["cell"].upper()) in stage_inputs:
+                blockers.append(f'Process steps cannot write to mapped output {output["sheet"]}!{output["cell"]}.')
+        for field in snapshot["fields"]:
+            destination = field["target_sheet"], field["target_cell"].upper()
+            if destination not in stage_inputs:
+                continue
+            if data.ai and field.get("reason") == "Choose a source value.":
+                message = f'{field["label"]} ({destination[0]}!{destination[1]}): {field["reason"]}'
+            elif not data.ai and field["status"] == "missing":
+                message = f'Review {field["label"]} in the RFQ (missing).'
+            else:
+                continue
+            if message in blockers:
+                blockers.remove(message)
+                field["status"] = "deferred_to_process"
+                field["reason"] = "Enter this value when the process reaches this step."
+                field["candidates"] = []
     payload = json.dumps(snapshot, sort_keys=True, ensure_ascii=False)
-    return {**snapshot, "fingerprint": sha256(payload.encode()).hexdigest()}
+    return {**snapshot, "fingerprint": sha256(payload.encode()).hexdigest(),
+            **({"workbook_inputs": workbook_inputs} if workbook_inputs is not None else {})}
 
 
 async def preview_run(request: Request):
@@ -255,7 +283,7 @@ def save_approval(connection, review, fingerprint):
     connection.execute("""
         INSERT INTO costing_runs (fingerprint, approved_at, snapshot_json) VALUES (?, ?, ?)
         ON CONFLICT(fingerprint) DO NOTHING
-    """, (fingerprint, timestamp, json.dumps(review)))
+    """, (fingerprint, timestamp, json.dumps({key: value for key, value in review.items() if key != "workbook_inputs"})))
     row = connection.execute(
         "SELECT run_id, approved_at FROM costing_runs WHERE fingerprint = ?", (fingerprint,),
     ).fetchone()
@@ -291,6 +319,7 @@ def current_snapshot(request, row):
         template_id=snapshot["template_id"], rfq_id=snapshot["rfq"]["upload_id"],
         workflow=snapshot.get("workflow"), workflow_id=snapshot.get("workflow_id"),
         ai=snapshot.get("ai_review", {}).get("request"), job_product=snapshot.get("job_product"),
+        workbook_review=snapshot.get("workbook_values", {}).get("request"),
         prices={rate["target"]: rate["approval_id"] for rate in snapshot["catalog_rates"]
                 if rate["approval_id"] is not None},
     )

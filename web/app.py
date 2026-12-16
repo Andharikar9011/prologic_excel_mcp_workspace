@@ -19,7 +19,7 @@ from rfq_analysis.codex_provider import CodexProvider
 from rfq_analysis.evidence import ANALYSIS_FORMATS
 
 from .ai_review import supplementary_candidates
-from .calculation import calculation_status, start_calculation
+from .calculation import calculation_status, resume_calculation, start_calculation
 from .catalogs import catalog_files, catalog_preview, catalog_refresh, catalog_register, catalog_search
 from .codex_analysis import analyze_with_codex, map_with_codex
 from .codex_login import CodexLogin, codex_login
@@ -27,6 +27,7 @@ from .dependencies import load_dependencies, save_dependency
 from .exports import download_run, run_history
 from .graphs import list_graphs, load_graph, save_graph, validate_graph
 from .mappings import mapping_draft, save_mapping_draft
+from .process_plans import load_process_plan, propose_process_plan, save_process_plan
 from .prices import load_price_approvals, save_price_approval
 from .rfq import extract_rfq
 from .rfq_batch import calculate_batch, download_job, retry_product, review_product
@@ -141,6 +142,7 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/runs/{run_id:int}", run_status),
         Route("/api/runs/{run_id:int}/calculate", start_calculation, methods=["POST"]),
         Route("/api/runs/{run_id:int}/calculate", calculation_status),
+        Route("/api/runs/{run_id:int}/resume", resume_calculation, methods=["POST"]),
         Route("/api/rfq-jobs", list_jobs),
         Route("/api/rfq-jobs", create_job, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}", load_job),
@@ -153,6 +155,9 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/workflows", save_graph, methods=["POST"]),
         Route("/api/workflows", list_graphs),
         Route("/api/workflows/{workflow_id}", load_graph),
+        Route("/api/workflows/{workflow_id}/process-plan", load_process_plan),
+        Route("/api/workflows/{workflow_id}/process-plan", save_process_plan, methods=["POST"]),
+        Route("/api/workflows/{workflow_id}/process-plan/propose", propose_process_plan, methods=["POST"]),
         Route("/api/analysis/rfqs/{rfq_id}/evidence", get_evidence),
         Route("/api/analysis/rfqs/{rfq_id}/extractions", list_extractions),
         Route("/api/analysis/rfqs/{rfq_id}/extractions", save_extraction, methods=["POST"]),
