@@ -61,17 +61,30 @@ test("shared costing imports two spreadsheets, copies matching answers, allows a
   await flow.getByRole("button", {name: "Import RFQ lines"}).click();
   await expect(flow.getByRole("status")).toContainText("3 imported rows");
 
-  await flow.getByText("Manual review and calculator setup", {exact: true}).click();
-  await flow.getByRole("button", {name: "Load workbook calculators"}).click();
-  await flow.getByRole("button", {name: "Add calculator", exact: true}).click();
-  await flow.getByLabel("Calculator ID", {exact: true}).fill("prb");
-  await flow.getByLabel("Calculator name", {exact: true}).fill("PRB");
-  await flow.getByLabel("Value name", {exact: true}).nth(0).fill("Length");
-  await flow.getByLabel("Excel cell", {exact: true}).nth(0).fill("A1");
-  await flow.getByLabel("Unit or currency", {exact: true}).nth(0).fill("m");
-  await flow.getByLabel("Value name", {exact: true}).nth(1).fill("Unit cost");
-  await flow.getByLabel("Excel cell", {exact: true}).nth(1).fill("B1");
-  await flow.getByLabel("Unit or currency", {exact: true}).nth(1).fill("INR");
+  await page.route("**/suggest-calculators", async (route) => {
+    const saved = await page.request.get(route.request().url().replace("/suggest-calculators", "/calculators"));
+    const {version, template_sha256} = await saved.json();
+    await route.fulfill({json: {base_version: version, template_sha256, warnings: [], pending_products: [
+      {row: 4, label: "Unknown part", sheets: [], selected_sheet: null, outputs: [],
+        reason: "Choose the worksheet that calculates this product's cost."},
+    ], calculators: [
+      {id: "prb", label: "PRB", fields: [
+        {label: "Length", sheet: "Calculator", cell: "A1", unit: "", role: "input"},
+        {label: "Unit cost", sheet: "Calculator", cell: "B1", unit: "INR", role: "output"},
+      ]},
+    ]}});
+  });
+  await flow.getByRole("button", {name: "Suggest calculator mappings"}).click();
+  await flow.getByText("Unknown part", {exact: true}).click();
+  await expect(flow.getByRole("combobox", {name: "Costing sheet", exact: true})).toBeVisible();
+  await flow.getByRole("button", {name: "Leave unresolved"}).click();
+  await expect(flow.getByLabel("Excel cell", {exact: true}).nth(0)).toHaveValue("A1");
+  await expect(flow.getByLabel("Excel cell", {exact: true}).nth(1)).toHaveValue("B1");
+  await flow.getByRole("button", {name: "Save reviewed calculators"}).click();
+  const unit = flow.getByRole("textbox", {name: "Unit or currency"}).first();
+  await expect(unit).toBeFocused();
+  await expect(unit).toHaveAttribute("aria-invalid", "true");
+  await unit.fill("m");
   await flow.getByRole("button", {name: "Save reviewed calculators"}).click();
   await expect(flow.getByRole("status")).toContainText("Saved calculator mapping version 1");
 

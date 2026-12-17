@@ -26,6 +26,7 @@ from .codex_login import CodexLogin, codex_login
 from .dependencies import load_dependencies, save_dependency
 from .exports import download_run, run_history
 from .graphs import list_graphs, load_graph, save_graph, validate_graph
+from .calculator_discovery import discover_calculators
 from .calculator_mappings import get_calculator_set, save_calculator_set
 from .mappings import mapping_draft, save_mapping_draft
 from .process_plans import load_process_plan, propose_process_plan, save_process_plan
@@ -133,6 +134,7 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/catalogs/search", catalog_search),
         Route("/api/mappings/draft", mapping_draft),
         Route("/api/templates/{template_id}/calculators", get_calculator_set),
+        Route("/api/templates/{template_id}/suggest-calculators", discover_calculators, methods=["POST"]),
         Route("/api/templates/{template_id}/calculators", save_calculator_set, methods=["POST"]),
         Route("/api/mappings/draft", save_mapping_draft, methods=["POST"]),
         Route("/api/mappings/dependencies", load_dependencies),

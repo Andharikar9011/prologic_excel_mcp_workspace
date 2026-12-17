@@ -36,7 +36,7 @@ class SharedCalculation(Record):
     approved: bool
 
 
-def verify_dependencies(book, output):
+def verify_dependencies(book, output, *, include_blank=False):
     """Reject external or unresolved references on the selected output path."""
     pending = [(output["sheet"], output["cell"].upper())]
     seen = set()
@@ -65,6 +65,8 @@ def verify_dependencies(book, output):
             if not ranges:
                 raise ValueError(f"Review the unresolved reference at {sheet}!{address}: {token.value}")
             for name, left, top, right, bottom in ranges:
+                if include_blank and left == right and top == bottom:
+                    pending.append((name, book[name].cell(top, left).coordinate))
                 pending.extend((name, target.coordinate) for (row, col), target in book[name]._cells.items()
                                if top <= row <= bottom and left <= col <= right
                                and target.value is not None)

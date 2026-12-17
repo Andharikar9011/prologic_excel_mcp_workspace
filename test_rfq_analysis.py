@@ -573,6 +573,20 @@ def test_spreadsheet_lines_reopen_with_source_evidence(tmp_path, monkeypatch):
                                          headers={"Content-Type": "application/octet-stream"},
                                          content=workbook_bytes(7))
             template_id = template.json()["upload_id"]
+            discovery_path = f"/api/templates/{template_id}/suggest-calculators"
+
+            def discover_calculators(model, descriptions, sheets, existing):
+                assert descriptions == ["Track length"]
+                assert not existing
+                assert sheets[0]["sheet"] == "Input"
+                return model.model_validate({"calculators": []})
+
+            monkeypatch.setattr(app.state.analysis_provider, "discover_calculators", discover_calculators)
+            discovery = await client.post(discovery_path, json={
+                "job_id": job.json()["job_id"], "product_row": 1, "sheet": "Input",
+            })
+            assert discovery.status_code == 200, discovery.text
+            assert discovery.json()["base_version"] == 0
             mapping_path = f"/api/templates/{template_id}/calculators"
             empty = (await client.get(mapping_path)).json()
             mapping = await client.post(mapping_path, json={

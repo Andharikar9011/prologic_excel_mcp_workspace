@@ -11,7 +11,10 @@
   const steps = element("div", undefined, "form-grid");
   const advanced = element("details", undefined, "costing-details");
   const advancedButtons = element("div", undefined, "form-grid");
-  advanced.append(element("summary", "Manual review and calculator setup"), advancedButtons, editor);
+  const pendingDiscovery = element("div");
+  advanced.append(element("summary", "Manual review and calculator setup"), advancedButtons, pendingDiscovery, editor);
+  let addDiscoveredCalculators;
+  let discoveryProducts = [];
   root.append(setup, ranges, steps, status, reviewArea, output, advanced);
   let job;
   let mapping;
@@ -235,6 +238,9 @@
 
   template.select.addEventListener("change", () => {
     mapping = null;
+    addDiscoveredCalculators = null;
+    discoveryProducts = [];
+    pendingDiscovery.replaceChildren();
     editor.replaceChildren();
     resetReview();
   });
@@ -243,10 +249,11 @@
     return `/api/templates/${template.select.value}/calculators`;
   };
 
-  function mappingForm(coordinates) {
+  function mappingForm(coordinates, suggestions = [], warnings = []) {
     const panel = element("details", undefined, "costing-details");
-    panel.open = !mapping.version;
+    panel.open = !mapping.version || suggestions.length > 0 || warnings.length > 0;
     panel.append(element("summary", "Review calculator mappings"));
+    for (const warning of warnings) panel.append(element("p", warning));
     const calculators = element("div");
     const recipes = element("div");
     const calcCards = [];
@@ -257,9 +264,9 @@
       container.removeChild(card.node);
     }
 
-    function addCalculator(saved = {}) {
+    function addCalculator(saved = {}, suggested = false) {
       const node = element("details", undefined, "costing-details");
-      node.open = !saved.id;
+      node.open = !saved.id || suggested;
       node.append(element("summary", saved.label || "New calculator"));
       const id = field("Calculator ID", "text", saved.id);
       const label = field("Calculator name", "text", saved.label);
@@ -285,16 +292,31 @@
         const showStandard = () => { standard.group.hidden = kind.select.value === "output"; };
         kind.select.addEventListener("change", showStandard);
         showStandard();
-        const entry = { node: line, standard: () => !standard.group.hidden && standard.input.checked,
+        const entry = { node: line, unitInput: unitControl.input,
+          standard: () => !standard.group.hidden && standard.input.checked,
           read: () => ({ label: title.input.value, sheet: sheetName.select.value,
           cell: cell.input.value.trim().toUpperCase(), unit: unitControl.input.value,
           rfq_field: rfqField.input.value, role: kind.select.value }) };
         line.append(kind.group, title.group, sheetName.group, cell.group, unitControl.group, rfqField.group, standard.group,
           action("Remove cell", () => removeCard(rows, fields, entry)));
+        const unitHelp = element("small", "Enter the verified unit or remove this cell if its workbook value should stay in place.");
+        unitHelp.hidden = Boolean(unitControl.input.value.trim());
+        unitControl.input.addEventListener("input", () => {
+          unitHelp.hidden = Boolean(unitControl.input.value.trim());
+          unitControl.input.removeAttribute("aria-invalid");
+        });
+        line.append(unitHelp);
+        if (initial.evidence) {
+          const evidence = initial.evidence;
+          const parts = [...evidence.nearby_labels];
+          if (evidence.source_value) parts.push("Workbook value: " + evidence.source_value);
+          if (initial.role !== "output") parts.push("Feeds " + evidence.output_cell);
+          line.append(element("small", parts.join(" · ")));
+        }
         fields.push(entry);
         rows.append(line);
       }
-      const card = { node, read: () => ({id: id.input.value, label: label.input.value,
+      const card = { node, fields, read: () => ({id: id.input.value, label: label.input.value,
         instructions_id: instructions.select.value || null, fields: fields.map((entry) => entry.read()),
         standard_cells: fields.filter((entry) => entry.standard()).map((entry) => {
           const value = entry.read();
@@ -340,10 +362,22 @@
       recipeCards.push(card);
     }
     for (const item of mapping.calculators) addCalculator(item);
+    for (const item of suggestions) addCalculator(item, true);
     for (const item of mapping.products) addRecipe(item);
     const buttons = element("div", undefined, "form-grid");
     buttons.append(action("Add calculator", () => addCalculator()), action("Add combined product", () => addRecipe()),
       action("Save reviewed calculators", async () => {
+        const missing = calcCards.flatMap((card) => card.fields.filter((entry) => !entry.unitInput.value.trim())
+          .map((entry) => ({card, entry})));
+        if (missing.length) {
+          const {card, entry} = missing[0];
+          panel.open = card.node.open = true;
+          for (const item of missing) item.entry.unitInput.setAttribute("aria-invalid", "true");
+          entry.unitInput.focus();
+          const value = entry.read();
+          throw new Error("Confirm the unit for " + value.sheet + "!" + (value.cell || "the mapped cell") +
+            (missing.length > 1 ? " and " + (missing.length - 1) + " other mapped cells." : "."));
+        }
         mapping = await postJson(mappingPath(), {
           template_id: mapping.template_id, template_sha256: mapping.template_sha256, base_version: mapping.version,
           reviewed: true, calculators: calcCards.map((entry) => entry.read()), products: recipeCards.map((entry) => entry.read()),
@@ -353,6 +387,17 @@
       }));
     panel.append(calculators, recipes, buttons);
     editor.replaceChildren(panel);
+    addDiscoveredCalculators = (entries, issues) => {
+      const ids = new Set(calcCards.map((card) => card.read().id));
+      for (const entry of entries) {
+        if (!ids.has(entry.id)) {
+          addCalculator(entry, true);
+          ids.add(entry.id);
+        }
+      }
+      for (const issue of issues) panel.prepend(element("p", issue));
+      panel.open = true;
+    };
   }
 
   advancedButtons.append(action("Load workbook calculators", async () => {
@@ -368,23 +413,86 @@
     await submitReview();
   }));
 
+  async function ensureSelectedJob() {
+    if (!job || (source.select.value && (job.rfq_id !== source.select.value ||
+          job.line_import.layout.sheet !== sheet.select.value))) {
+      await importRfqLines();
+    }
+  }
+
+  function showPendingDiscovery(worksheets) {
+    pendingDiscovery.replaceChildren();
+    for (const product of discoveryProducts) {
+      const panel = element("details", undefined, "costing-details");
+      const picker = selectField("Costing sheet", [["", "Choose a worksheet"], ...worksheets.map(({name}) =>
+        [name, product.sheets.includes(name) ? name + " (suggested)" : name])]);
+      picker.select.value = product.selected_sheet || "";
+      const output = selectField("Cost output", [["", "Let Codex suggest an output"], ...product.outputs.map((item) =>
+        [item.cell, item.cell + (item.labels.length ? " · " + item.labels.join(" / ") : "")])]);
+      output.group.hidden = !product.outputs.length;
+      picker.select.addEventListener("change", () => {
+        output.select.value = "";
+        output.group.hidden = picker.select.value !== product.selected_sheet || !product.outputs.length;
+      });
+      const controls = element("div", undefined, "form-grid");
+      controls.append(picker.group, output.group, action("Scan this product", async () => {
+        if (!picker.select.value) throw new Error("Choose the costing worksheet for this product.");
+        await suggestMappings({product_row: product.row, sheet: picker.select.value,
+          output: output.select.value || null});
+      }), action("Leave unresolved", () => {
+        discoveryProducts = discoveryProducts.filter((item) => item.row !== product.row);
+        showPendingDiscovery(worksheets);
+      }));
+      panel.append(element("summary", product.label), element("p", product.reason), controls);
+      pendingDiscovery.append(panel);
+    }
+  }
+
+  async function suggestMappings(selection = {}) {
+    const path = mappingPath();
+    const id = template.select.value;
+    await ensureSelectedJob();
+    status.textContent = "Codex is matching RFQ products to workbook worksheets and formulas…";
+    const [saved, coordinates, suggestions] = await Promise.all([
+      api(path),
+      readWorkbookCoordinates(id),
+      postJson("/api/templates/" + encodeURIComponent(id) + "/suggest-calculators", {job_id: job.job_id, ...selection}),
+    ]);
+    if (id !== template.select.value || suggestions.base_version !== saved.version ||
+        suggestions.template_sha256 !== saved.template_sha256) {
+      throw new Error("The workbook mappings changed. Scan the current workbook again.");
+    }
+    if (selection.product_row && addDiscoveredCalculators && mapping?.version === saved.version) {
+      addDiscoveredCalculators(suggestions.calculators, suggestions.warnings);
+      discoveryProducts = discoveryProducts.filter((item) => item.row !== selection.product_row);
+    } else {
+      mapping = saved;
+      resetReview();
+      mappingForm(coordinates.worksheets, suggestions.calculators, suggestions.warnings);
+      discoveryProducts = [];
+    }
+    discoveryProducts.push(...(suggestions.pending_products || []));
+    showPendingDiscovery(coordinates.worksheets);
+    advanced.open = true;
+    status.textContent = suggestions.calculators.length
+      ? "Suggested mappings are filled below. Check the inputs, units and output, then save."
+      : discoveryProducts.length
+        ? "Some products need a costing sheet or output. Open their cards below."
+        : "No new mappings were verified. Review the workbook or add a calculator manually.";
+  }
+
+  steps.append(action("Suggest calculator mappings", suggestMappings));
   const autoFill = action("Fill RFQ values with Codex", async () => {
     const path = mappingPath();
     if (!mapping?.version) {
       const saved = await api(path);
       if (!saved.version) {
-        mapping = saved;
-        const coordinates = await readWorkbookCoordinates(template.select.value);
-        mappingForm(coordinates.worksheets);
-        advanced.open = true;
-        throw new Error("Save the workbook calculators first so Codex knows which inputs to extract.");
+        await suggestMappings();
+        return;
       }
       mapping = saved;
     }
-    if (!job || (source.select.value && (job.rfq_id !== source.select.value ||
-          job.line_import.layout.sheet !== sheet.select.value))) {
-      await importRfqLines();
-    }
+    await ensureSelectedJob();
     await submitReview();
     status.textContent = "Codex is reading the RFQ and preparing costing suggestions…";
     const proposed = await postJson(`${requireJob()}/codex-extraction`, requestData());

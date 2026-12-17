@@ -87,7 +87,7 @@ def proposal_issues(error: ValidationError) -> str:
 
 
 class CodexProvider:
-    def _ask(self, model, instructions, data):
+    def _ask(self, model, instructions, data, *, timeout=180):
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         if len(payload) > MAX_PROMPT_CHARS:
             raise ValueError("This analysis exceeds the excerpt limit. Upload a smaller RFQ or a workbook with fewer input labels.")
@@ -110,7 +110,7 @@ class CodexProvider:
                 "-c", 'web_search="disabled"', "-c", "mcp_servers={}", "-c", 'approval_policy="never"',
                 "--output-schema", str(schema), "--output-last-message", str(answer), "-",
             ]
-            deadline = monotonic() + 180
+            deadline = monotonic() + timeout
             retry_notes = ""
             for attempt in range(2):
                 try:
@@ -160,6 +160,20 @@ class CodexProvider:
             "compete. Requirement IDs must be unique across quote items. Set provider to codex. "
             "Do not cite redaction markers. Do not create prices, infer specifications, or assume missing values."
         ), {"excerpts": extraction_excerpts(evidence)}).model_copy(update={"provider": "codex"})
+
+    def discover_calculators(self, model, rfq_items, sheets, existing):
+        return self._ask(model, (
+            "Match RFQ items to Excel cost calculators using the sheet inventory. Reuse one calculator for "
+            "products that share an input and output layout. A calculator can have any number of relevant writable inputs. "
+            "Reuse inputs on other sheets when cited in the selected output's dependency list. "
+            "Use only supplied sheet and cell addresses. Map only genuine adjustable inputs, never "
+            "formulas as inputs. Leave internal rates and prices in the workbook. Include a unit when the surrounding labels support it, otherwise leave it "
+            "blank for review. Existing literal values are candidates for standards only if clearly fixed "
+            "for that product; use standard_cells as Sheet!A1 addresses or an empty list. "
+            "Do not invent component counts, spreadsheet instructions, or input values. "
+            "Avoid duplicate input and output mappings and existing calculator IDs. Leave use_saved_fields false and "
+            "instructions_id null. Return an empty calculator list if the match is unclear."
+        ), {"rfq_products": rfq_items, "worksheets": sheets, "existing_calculators": existing}, timeout=45)
 
     def propose_shared_rows(self, model, rows, mappings):
         return self._ask(model, (
