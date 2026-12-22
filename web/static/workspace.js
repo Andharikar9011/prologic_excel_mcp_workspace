@@ -49,7 +49,10 @@ function openWorkspaceSection(target) {
 document.addEventListener("click", (event) => {
   const anchor = event.target.closest?.('a[href^="#"]');
   const id = anchor?.getAttribute("href").slice(1);
-  if (id) openWorkspaceSection(id);
+  if (id) {
+    if (id === "ai-analysis") selectCostingView(1);
+    openWorkspaceSection(id);
+  }
 });
 window.addEventListener("hashchange", () => openWorkspaceSection(location.hash.slice(1)));
 
@@ -58,35 +61,50 @@ const costingResult = byId("costing-result");
 const costingActions = byId("costing-result-actions");
 let costingReviewTarget;
 let costingApprovalTarget;
+let costingProgress = 1;
+const costingMain = document.querySelector("main");
+const costingStageHint = byId("costing-stage-hint");
 
-function setCostingStep(step, reviewTarget = costingReviewTarget, approvalTarget = costingApprovalTarget) {
-  costingReviewTarget = step === 1 ? undefined : reviewTarget;
-  costingApprovalTarget = step === 1 ? undefined : approvalTarget;
-  if (step < 4) {
-    costingResult.hidden = true;
-    costingActions.replaceChildren();
-  }
+function selectCostingView(step) {
+  costingMain.dataset.costingView = String(step);
+  const hints = {
+    2: "Upload and read or import an RFQ to start reviewing values.",
+    3: "Review and resolve the required values before approving a calculation.",
+    4: "Complete a calculation to download its workbook.",
+  };
+  const available = [true, costingReviewTarget?.isConnected, costingApprovalTarget?.isConnected, costingProgress === 4][step - 1];
+  costingStageHint.hidden = Boolean(available);
+  costingStageHint.textContent = available ? "" : hints[step];
   for (const button of costingStepButtons) {
     const number = Number(button.dataset.costingStep);
-    button.disabled = number === 2 ? !costingReviewTarget : number === 3 ? !costingApprovalTarget : number === 4 && step !== 4;
-    button.classList.toggle("step-complete", number < step);
+    button.classList.toggle("step-complete", number < costingProgress);
     if (number === step) button.setAttribute("aria-current", "step");
     else button.removeAttribute("aria-current");
   }
 }
 
+function setCostingStep(step, reviewTarget = costingReviewTarget, approvalTarget = costingApprovalTarget) {
+  costingReviewTarget = step === 1 ? undefined : reviewTarget;
+  costingApprovalTarget = step === 1 ? undefined : approvalTarget;
+  costingProgress = step;
+  costingMain.dataset.costingFlow = costingReviewTarget?.closest("#shared-costing") ? "shared"
+    : costingReviewTarget?.closest("#rfq-job-review, #rfq-review") ? "legacy" : "ai";
+  if (step < 4) {
+    costingResult.hidden = true;
+    costingActions.replaceChildren();
+  }
+  selectCostingView(step);
+}
+
 for (const [index, button] of costingStepButtons.entries()) {
   button.addEventListener("click", () => {
-    const target = [byId("ai-analysis"), costingReviewTarget, costingApprovalTarget, costingResult][index];
-    if (!target?.isConnected) return;
-    openWorkspaceSection(target);
-    target.scrollIntoView({ block: "start" });
-    if (index === 0) {
-      byId("ai-rfq-upload").focus({ preventScroll: true });
-    } else {
-      target.tabIndex = -1;
-      target.focus({ preventScroll: true });
-    }
+    const step = index + 1;
+    selectCostingView(step);
+    const target = [byId("ai-analysis"), costingReviewTarget, costingApprovalTarget,
+      costingMain.dataset.costingFlow === "shared" ? byId("shared-costing") : costingResult][index];
+    if (target?.isConnected) openWorkspaceSection(target);
+    else openWorkspaceSection("ai-analysis");
+    document.querySelector(".costing-steps").scrollIntoView({ block: "start" });
   });
 }
 
@@ -907,6 +925,7 @@ function showCalculationAction(runId, container = runDetails, report = (stage, m
   if (container === runDetails && graphExecution) workflowEvent(stage, message, {runId});
 }, processPlan, paused = false, reviewTarget) {
   const panel = element("section", undefined, "subsection");
+  if (reviewTarget?.id === "review-and-resolve") panel.dataset.costingStage = "3";
   const calculateLabel = reviewTarget ? "Calculate workbook" : "Run LibreOffice calculation";
   const button = element("button", paused ? "Open paused process step" : calculateLabel);
   button.type = "button";

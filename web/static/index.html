@@ -4,20 +4,20 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Excel Costing Workspace</title>
-  <link rel="stylesheet" href="/static/workspace.css?v=rfq-results-1">
-  <script src="/static/workspace.js?v=workspace-response-2" defer></script>
+  <link rel="stylesheet" href="/static/workspace.css?v=phase6-continue-1">
+  <script src="/static/workspace.js?v=phase6-stages-1" defer></script>
   <link rel="stylesheet" href="/static/builder/builder.css?v=workspace-order-1">
   <script type="module" src="/static/builder/builder.js?v=process-plan-1"></script>
-  <script src="/static/ai_analysis.js?v=rfq-results-1" defer></script>
+  <script src="/static/ai_analysis.js?v=phase6-connection-1" defer></script>
   <script src="/static/workbook_destination.js?v=item-unit-label-1" defer></script>
   <script src="/static/rfq_formula.js?v=destination-delete-1" defer></script>
-  <script src="/static/ai_review.js?v=costing-steps-1" defer></script>
+  <script src="/static/ai_review.js?v=phase6-stages-1" defer></script>
   <script src="/static/workbook_values.js?v=process-execution-1" defer></script>
   <script src="/static/process_execution.js?v=1" defer></script>
   <script src="/static/rfq_job_batch.js?v=costing-steps-1" defer></script>
   <script src="/static/process_plan.js?v=process-plan-1" defer></script>
   <script src="/static/rfq_jobs.js?v=costing-steps-1" defer></script>
-  <script src="/static/shared_costing.js?v=product-sheet-discovery-1" defer></script>
+  <script src="/static/shared_costing.js?v=phase6-continue-1" defer></script>
 </head>
 <body>
   <header class="workspace-bar">
@@ -29,8 +29,14 @@
       <a href="#maintenance">Maintenance</a>
     </nav>
   </header>
-  <main>
-    <h1 id="overview">Costing workspace</h1>
+  <main data-costing-view="1">
+    <div class="workspace-heading">
+      <h1 id="overview">Costing workspace</h1>
+      <button type="button" id="codex-connection" class="codex-connection" data-state="checking" disabled>
+        <span class="connection-switch" aria-hidden="true"></span>
+        <span id="codex-login-status" role="status">Codex: Checking…</span>
+      </button>
+    </div>
     <p id="workspace-error" role="alert" hidden></p>
     <section class="panel workflow" id="workflow" aria-labelledby="workflow-heading">
       <h2 id="workflow-heading">Workflow Designer</h2>
@@ -39,30 +45,22 @@
     </section>
     <nav class="costing-steps" aria-label="Costing steps">
       <button type="button" data-costing-step="1" aria-current="step"><span aria-hidden="true">1</span>Upload RFQ</button>
-      <button type="button" data-costing-step="2" disabled><span aria-hidden="true">2</span>Review values</button>
-      <button type="button" data-costing-step="3" disabled><span aria-hidden="true">3</span>Approve and calculate</button>
-      <button type="button" data-costing-step="4" disabled><span aria-hidden="true">4</span>Download workbook</button>
+      <button type="button" data-costing-step="2"><span aria-hidden="true">2</span>Review values</button>
+      <button type="button" data-costing-step="3"><span aria-hidden="true">3</span>Approve and calculate</button>
+      <button type="button" data-costing-step="4"><span aria-hidden="true">4</span>Download workbook</button>
     </nav>
+    <p id="costing-stage-hint" class="panel" role="status" hidden></p>
       <section class="panel costing-panel" id="ai-analysis">
         <h2>Analyze RFQ</h2>
-        <form id="ai-extract-form" class="form-grid">
+        <form id="ai-extract-form" data-costing-stage="1" class="form-grid">
           <input type="file" id="ai-rfq-file" aria-label="RFQ file" hidden>
           <button type="button" id="ai-rfq-upload" class="secondary">Upload RFQ</button>
           <label>RFQ <select id="ai-rfq" aria-label="RFQ" required></select></label>
           <button type="submit">Read RFQ with Codex</button>
         </form>
-        <p id="ai-rfq-upload-status" role="status"></p>
-        <p id="ai-status" role="status"></p>
-        <details id="codex-controls" class="costing-details">
-          <summary>Codex sign-in</summary>
-          <div class="form-grid">
-            <button type="button" id="codex-sign-in" class="secondary">Sign in with ChatGPT</button>
-            <button type="button" id="codex-check-login" class="secondary">Check sign-in</button>
-          </div>
-          <p id="codex-login-status" role="status"></p>
-          <p>Codex receives RFQ excerpts and the workbook labels and cell addresses used for mapping.</p>
-        </details>
-        <details id="ai-extraction-details" class="costing-details" hidden>
+        <p id="ai-rfq-upload-status" data-costing-stage="1" role="status"></p>
+        <p id="ai-status" data-costing-stage="1 2" role="status"></p>
+        <details id="ai-extraction-details" data-costing-stage="2" class="costing-details" hidden>
           <summary>Extracted requirements and sources</summary>
           <div id="ai-extraction"></div>
         </details>
@@ -84,7 +82,7 @@
           <p id="job-status" role="status"></p>
           <div id="job-products"></div>
         </section>
-        <form id="ai-map-form" class="subsection" hidden>
+        <form id="ai-map-form" data-costing-stage="2" class="subsection" hidden>
           <div class="form-grid">
             <label>Product <select id="ai-item" aria-label="Quote item" required></select></label>
             <label>Costing workbook <select id="ai-template" aria-label="Costing workbook" required></select></label>
@@ -96,11 +94,11 @@
           <p id="ai-workbook-upload-status" role="status"></p>
           <p id="ai-map-status" role="status"></p>
         </form>
-        <section class="panel subsection costing-review" id="review-and-resolve" hidden>
+        <section class="panel subsection costing-review" id="review-and-resolve" data-costing-stage="2 3" hidden>
           <h3>Review values</h3>
           <div id="ai-costing-review"></div>
         </section>
-        <details id="ai-mapping-details" class="costing-details" hidden>
+        <details id="ai-mapping-details" data-costing-stage="2" class="costing-details" hidden>
           <summary>Workbook mapping and formulas</summary>
           <div id="ai-mapping" class="table-wrap"></div>
         </details>

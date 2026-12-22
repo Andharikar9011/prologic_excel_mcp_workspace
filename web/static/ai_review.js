@@ -84,7 +84,8 @@ function showAiCosting(mapping, extraction, context) {
   controls.append(start);
   const status = element("p");
   status.setAttribute("role", "status");
-  const content = element("div");
+  const content = element("div", undefined, "ai-review-stage-content");
+  controls.dataset.costingStage = "2";
   panel.append(controls, status, content);
   aiCosting.append(panel);
   const graph = context.workflow_id ? latestAiGraph : null;
@@ -371,8 +372,14 @@ async function refreshAiCosting(controller) {
       }
     });
     const footer = element("div", undefined, "costing-review-actions");
+    footer.dataset.costingStage = "3";
     footer.append(approve);
-    content.append(footer);
+    const next = element("button", "Continue to approval");
+    next.type = "button";
+    next.disabled = approve.disabled;
+    next.dataset.costingStage = "2";
+    next.addEventListener("click", () => selectCostingView(3));
+    content.append(next, footer);
     setCostingStep(2, byId("review-and-resolve"), preview.blockers.length ? null : footer);
     if (missing && !controller.prompted) {
       controller.prompted = true;

@@ -177,7 +177,9 @@ test("workspace keeps design, review, and maintenance in order on one page", asy
     await expect(steps.getByRole("button")).toHaveText([
       "1Upload RFQ", "2Review values", "3Approve and calculate", "4Download workbook",
     ]);
-    await expect(steps.getByRole("button", { name: "Download workbook" })).toBeDisabled();
+    await steps.getByRole("button", { name: "Download workbook" }).click();
+    await expect(page.locator("#costing-stage-hint")).toHaveText("Complete a calculation to download its workbook.");
+    await steps.getByRole("button", { name: "Upload RFQ" }).click();
     await page.getByRole("button", { name: "Collapse Workflow Designer", exact: true }).click();
     await expect(page.locator("#graph-builder")).toBeHidden();
     await page.getByRole("button", { name: "Expand Workflow Designer", exact: true }).click();

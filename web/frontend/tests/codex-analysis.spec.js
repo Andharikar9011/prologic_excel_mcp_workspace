@@ -161,13 +161,18 @@ test("AI analysis shows Codex sign-in status and waits for browser sign-in", asy
     return route.fulfill({ json: { state: started ? "signed_in" : "signed_out" } });
   });
   await page.goto("/#ai-analysis");
-  const panel = page.locator("#ai-analysis");
-  const status = panel.locator("#codex-login-status");
-  await expect(status).toContainText("Sign in with ChatGPT to use Codex");
-  await panel.getByRole("button", { name: "Sign in with ChatGPT" }).click();
-  await expect(status).toContainText("Complete sign-in in the browser");
-  await expect(status).toContainText("Codex is signed in with ChatGPT");
-  await expect(panel.locator('input[type="password"]')).toHaveCount(0);
+  const connection = page.locator(".workspace-heading #codex-connection");
+  await expect(connection).toHaveAttribute("data-state", "signed_out");
+  await expect(connection).toContainText("Codex: Disconnected");
+  await connection.click();
+  await expect(connection).toHaveAttribute("data-state", "pending");
+  await expect(connection).toBeDisabled();
+  await expect(connection).toHaveAttribute("data-state", "signed_in");
+  await expect(connection).toContainText("Codex: Connected");
+  await connection.click();
+  await expect(connection).toHaveAttribute("data-state", "signed_in");
+  await expect(page.locator("#codex-controls")).toHaveCount(0);
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
 });
 
 test("multi-product job assigns workflows and resolves costing inputs inline", async ({ page, request }) => {
@@ -443,7 +448,7 @@ test("unmapped RFQ names can be used in a formula mapped to the workbook", async
   await expect(review.getByRole("row").filter({ hasText: "H17" })).toContainText("37.5 m");
   const dialog = page.locator("dialog.resolution-dialog");
   if (await dialog.isVisible()) await dialog.getByRole("button", { name: "Close", exact: true }).click();
-  const approve = review.getByRole("button", { name: "Approve AI costing inputs" });
+  const approve = review.locator("button").filter({hasText: "Approve AI costing inputs"});
   await expect(approve).toBeDisabled();
   await expect(review.getByText("Save a template mapping draft before approving a run.")).toBeVisible();
 
@@ -463,6 +468,11 @@ test("unmapped RFQ names can be used in a formula mapped to the workbook", async
   await expect(review.getByText("Ready for your approval.")).toBeVisible();
   await expect(review.getByRole("row").filter({ hasText: "H17" })).toContainText("37.5 m");
   await expect(approve).toBeEnabled();
+  const stages = page.getByRole("navigation", {name: "Costing steps"});
+  await expect(approve).toBeHidden();
+  await stages.getByRole("button", {name: "Approve and calculate"}).click();
+  await expect(approve).toBeVisible();
+  await stages.getByRole("button", {name: "Review values"}).click();
   await mapping.getByRole("button", { name: "Save RFQ mapping as new version" }).click();
   const versions = mapping.getByRole("combobox", { name: "Saved RFQ mapping version" });
   await expect(versions.locator("option:checked")).toHaveText("Version 4 (in use)");

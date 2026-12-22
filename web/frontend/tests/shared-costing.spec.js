@@ -45,6 +45,20 @@ test("shared costing imports two spreadsheets, copies matching answers, allows a
     name: "shared-demo-cost.xlsx", mimeType: "application/octet-stream", buffer: workbook("cost"),
   });
   await expect(flow.getByRole("status")).toContainText("Uploaded and selected shared-demo-cost.xlsx");
+  const fileCards = flow.locator(".shared-file-card");
+  await expect(fileCards).toHaveCount(2);
+  const desktopRfq = await fileCards.nth(0).boundingBox();
+  const desktopWorkbook = await fileCards.nth(1).boundingBox();
+  expect(desktopRfq.y).toBe(desktopWorkbook.y);
+  expect(desktopWorkbook.x).toBeGreaterThanOrEqual(desktopRfq.x + desktopRfq.width);
+  await page.setViewportSize({width: 390, height: 844});
+  const mobileRfq = await fileCards.nth(0).boundingBox();
+  const mobileWorkbook = await fileCards.nth(1).boundingBox();
+  expect(mobileRfq.x).toBe(mobileWorkbook.x);
+  expect(mobileWorkbook.y).toBeGreaterThanOrEqual(mobileRfq.y + mobileRfq.height);
+  expect(mobileWorkbook.x + mobileWorkbook.width).toBeLessThanOrEqual(390);
+  await page.setViewportSize({width: 1440, height: 1000});
+
   const rfqSheet = flow.getByRole("combobox", {name: "RFQ sheet", exact: true});
   await expect(rfqSheet.getByRole("option")).toHaveText(["Choose a worksheet", "Tool list", "Notes"]);
   await rfqSheet.selectOption("Notes");
@@ -58,8 +72,24 @@ test("shared costing imports two spreadsheets, copies matching answers, allows a
   await expect(flow.getByText("Rows 2–3 · Description A · Quantity B")).toBeVisible();
   await flow.getByLabel("Last item row").fill("4");
   await flow.getByText("Edit import settings", {exact: true}).click();
-  await flow.getByRole("button", {name: "Import RFQ lines"}).click();
+  await flow.getByRole("button", {name: "Continue to review values"}).click();
   await expect(flow.getByRole("status")).toContainText("3 imported rows");
+  const stages = page.getByRole("navigation", {name: "Costing steps"});
+  await expect(stages.getByRole("button", {name: "Review values"})).toHaveAttribute("aria-current", "step");
+  await expect(flow.locator(".shared-file-grid")).toBeHidden();
+  await stages.getByRole("button", {name: "Upload RFQ"}).click();
+  await expect(flow.locator(".shared-file-grid")).toBeVisible();
+  await expect(rfqSheet).toHaveValue("Tool list");
+  const selectedJob = await flow.getByRole("combobox", {name: "Saved spreadsheet costing job"}).inputValue();
+  let duplicateImport = false;
+  await page.route("**/api/rfq-jobs/from-spreadsheet", (route) => {
+    duplicateImport = true;
+    return route.continue();
+  });
+  await flow.getByRole("button", {name: "Continue to review values"}).click();
+  await expect(stages.getByRole("button", {name: "Review values"})).toHaveAttribute("aria-current", "step");
+  expect(duplicateImport).toBe(false);
+  await expect(flow.locator(".shared-saved-job select")).toHaveValue(selectedJob);
 
   await page.route("**/suggest-calculators", async (route) => {
     const saved = await page.request.get(route.request().url().replace("/suggest-calculators", "/calculators"));
@@ -97,25 +127,43 @@ test("shared costing imports two spreadsheets, copies matching answers, allows a
       {question: "prb:Calculator:A1", rows: [2], choice: "keep", note: "Saved standard workbook value."},
     ]}});
   });
+  await expect(flow.getByRole("button", {name: "Fill RFQ values with Codex"})).toBeHidden();
+  await expect(flow.getByRole("button", {name: "Review costing questions"})).toBeHidden();
+  await flow.getByRole("button", {name: "Continue to approval"}).click();
+  await expect(flow.getByRole("button", {name: "Suggest calculator mappings"})).toBeHidden();
+  await expect(flow.getByRole("button", {name: "Continue to download"})).toBeDisabled();
+  await flow.getByRole("button", {name: "Review costing questions"}).click();
+  await expect(flow.getByText("0 rows ready · 3 rows need answers")).toBeVisible();
+  await expect(flow.getByRole("button", {name: "Approve and calculate ready rows"})).toBeDisabled();
   await flow.getByRole("button", {name: "Fill RFQ values with Codex"}).click();
+  await expect(stages.getByRole("button", {name: "Approve and calculate"})).toHaveAttribute("aria-current", "step");
   await expect(flow.getByText("Review filled.")).toBeVisible();
 
   const row = flow.locator("details").filter({has: page.locator("summary").filter({hasText: "Row 2 · PRB"})}).last();
-  await expect(flow.getByText("1 rows ready · 2 rows need answers")).toBeVisible();
+  await expect(flow.locator('[data-costing-stage="3"]').getByText("1 rows ready · 2 rows need answers")).toBeVisible();
   await row.locator("summary").click();
   await row.getByRole("button", {name: "Fill answers in 1 matching row"}).click();
-  await expect(flow.getByText("2 rows ready · 1 rows need answers")).toBeVisible();
+  await expect(flow.locator('[data-costing-stage="3"]').getByText("2 rows ready · 1 rows need answers")).toBeVisible();
   const second = flow.locator("details").filter({has: page.locator("summary").filter({hasText: /^Row 3/})}).last();
   await second.locator("summary").click();
   await second.getByRole("button", {name: "Change answer"}).last().click();
-  await expect(flow.getByText("1 rows ready · 2 rows need answers")).toBeVisible();
+  await expect(flow.locator('[data-costing-stage="3"]').getByText("1 rows ready · 2 rows need answers")).toBeVisible();
   await second.locator("summary").click();
   await second.getByRole("combobox", {name: "Answer", exact: true}).selectOption("enter");
   await second.getByLabel("Value (m)", {exact: true}).fill("3");
   await second.getByRole("button", {name: "Save answer"}).click();
-  await expect(flow.getByText("2 rows ready · 1 rows need answers")).toBeVisible();
+  await expect(flow.locator('[data-costing-stage="3"]').getByText("2 rows ready · 1 rows need answers")).toBeVisible();
+  await stages.getByRole("button", {name: "Review values"}).click();
+  await expect(flow.getByRole("button", {name: "Approve and calculate ready rows"})).toBeHidden();
+  await stages.getByRole("button", {name: "Approve and calculate"}).click();
+  await expect(flow.locator('[data-costing-stage="3"]').getByText("2 rows ready · 1 rows need answers")).toBeVisible();
   await flow.getByRole("button", {name: "Approve and calculate ready rows"}).click();
   await expect(flow.getByRole("status")).toContainText("2 calculated · 0 blocked · 1 pending");
+  await expect(stages.getByRole("button", {name: "Download workbook"})).toHaveAttribute("aria-current", "step");
+  await stages.getByRole("button", {name: "Review values"}).click();
+  await expect(flow.getByRole("link", {name: "Download shared costing workbook"})).toBeHidden();
+  await stages.getByRole("button", {name: "Approve and calculate"}).click();
+  await flow.getByRole("button", {name: "Continue to download"}).click();
   const download = page.waitForEvent("download");
   await flow.getByRole("link", {name: "Download shared costing workbook"}).click();
   const artifact = await download;

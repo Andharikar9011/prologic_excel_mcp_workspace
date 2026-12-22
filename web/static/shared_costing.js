@@ -3,10 +3,13 @@
   if (!root) return;
   const status = element("p");
   status.setAttribute("role", "status");
-  const setup = element("div", undefined, "form-grid");
-  const ranges = element("div", undefined, "form-grid");
+  const setup = element("div", undefined, "shared-file-grid");
+  const ranges = element("div", undefined, "shared-import-card");
+  const savedJobs = element("div", undefined, "shared-saved-job");
   const editor = element("div");
   const reviewArea = element("div");
+  const approvalControls = element("div", undefined, "form-grid");
+  const approvalArea = element("div");
   const output = element("div");
   const steps = element("div", undefined, "form-grid");
   const advanced = element("details", undefined, "costing-details");
@@ -15,7 +18,11 @@
   advanced.append(element("summary", "Manual review and calculator setup"), advancedButtons, pendingDiscovery, editor);
   let addDiscoveredCalculators;
   let discoveryProducts = [];
-  root.append(setup, ranges, steps, status, reviewArea, output, advanced);
+  for (const node of [setup, ranges, savedJobs]) node.dataset.costingStage = "1";
+  for (const node of [steps, advanced]) node.dataset.costingStage = "2";
+  for (const node of [approvalControls, reviewArea, approvalArea]) node.dataset.costingStage = "3";
+  output.dataset.costingStage = "4";
+  root.append(setup, ranges, savedJobs, steps, approvalControls, status, advanced, reviewArea, approvalArea, output);
   let job;
   let mapping;
   let review;
@@ -72,6 +79,11 @@
   source.select.addEventListener("change", async () => {
     const request = ++sheetRequest;
     const rfq = source.select.value;
+    if (job && job.rfq_id !== rfq) {
+      job = null;
+      resetReview();
+      if (costingMain.dataset.costingFlow === "shared") setCostingStep(1);
+    }
     sheet.select.disabled = true;
     clearImportLayout();
     sheet.select.replaceChildren(new Option(rfq ? "Loading sheets…" : "Choose an RFQ workbook first", ""));
@@ -157,7 +169,10 @@
     }
   }
 
-  sheet.select.addEventListener("change", loadImportLayout);
+  sheet.select.addEventListener("change", () => {
+    if (job && job.line_import.layout.sheet !== sheet.select.value) resetReview();
+    loadImportLayout();
+  });
   for (const { input } of importFields) input.addEventListener("input", () => showLayoutSummary());
 
   function uploadControl(label, kind, select) {
@@ -192,7 +207,14 @@
   function resetReview() {
     review = null;
     reviewArea.replaceChildren();
+    approvalArea.replaceChildren();
     output.replaceChildren();
+    continueDownload.disabled = true;
+    if (job && costingMain.dataset.costingFlow === "shared") {
+      const view = Number(costingMain.dataset.costingView);
+      setCostingStep(2, steps, approvalControls);
+      if (view === 1) selectCostingView(1);
+    }
   }
 
   function requireJob() {
@@ -205,36 +227,84 @@
     job = saved;
     resetReview();
     status.textContent = `${saved.line_import.filename} · ${saved.line_import.lines.length} imported rows`;
+    setCostingStep(2, steps, approvalControls);
   }
 
-  setup.append(source.group, ...uploadControl("Upload spreadsheet RFQ", "rfq", source.select),
-    template.group, ...uploadControl("Upload shared costing workbook", "template", template.select),
-    jobs.group, action("Open spreadsheet job", async () => {
-      if (!jobs.select.value) throw new Error("Choose a saved spreadsheet costing job.");
-      showJob(await api(`/api/rfq-jobs/${jobs.select.value}`));
-    }));
-  async function importRfqLines() {
-      if (!source.select.value) throw new Error("Choose a spreadsheet RFQ.");
-      if (!sheet.select.value) throw new Error("Choose the RFQ worksheet that contains the items.");
-      const dimensionEntries = dimensions.input.value.split(",").map((value) => value.trim()).filter(Boolean);
-      const mapped = Object.fromEntries(dimensionEntries.map((entry) => {
-        const parts = entry.split("=").map((value) => value.trim());
-        if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error("Enter dimensions as Name=Column.");
-        return [parts[0], parts[1].toUpperCase()];
-      }));
-      showJob(await postJson("/api/rfq-jobs/from-spreadsheet", {
-        rfq_id: source.select.value,
-        layout: { sheet: sheet.select.value, first_row: Number(first.input.value),
-          last_row: Number(last.input.value), description: description.input.value.trim().toUpperCase(),
-          quantity: quantity.input.value.trim().toUpperCase(), unit: unit.input.value.trim().toUpperCase() || null,
-          dimensions: mapped, heading_rows: headings.input.value.split(",").filter((value) => value.trim()).map(Number) },
-      }));
-      await refreshJobs();
+  for (const [control, label, kind] of [
+    [source, "Upload spreadsheet RFQ", "rfq"],
+    [template, "Upload shared costing workbook", "template"],
+  ]) {
+    const card = element("div", undefined, "shared-file-card");
+    card.append(control.group, ...uploadControl(label, kind, control.select));
+    setup.append(card);
   }
+  savedJobs.append(jobs.group, action("Open spreadsheet job", async () => {
+    if (!jobs.select.value) throw new Error("Choose a saved spreadsheet costing job.");
+    showJob(await api(`/api/rfq-jobs/${jobs.select.value}`));
+  }));
+  function importLayout() {
+    const dimensionEntries = dimensions.input.value.split(",").map((value) => value.trim()).filter(Boolean);
+    const mapped = Object.fromEntries(dimensionEntries.map((entry) => {
+      const parts = entry.split("=").map((value) => value.trim());
+      if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error("Enter dimensions as Name=Column.");
+      return [parts[0], parts[1].toUpperCase()];
+    }));
+    return { sheet: sheet.select.value, first_row: Number(first.input.value),
+      last_row: Number(last.input.value), description: description.input.value.trim().toUpperCase(),
+      quantity: quantity.input.value.trim().toUpperCase(), unit: unit.input.value.trim().toUpperCase() || null,
+      dimensions: mapped, heading_rows: headings.input.value.split(",").filter((value) => value.trim()).map(Number) };
+  }
+
+  async function importRfqLines() {
+    if (!source.select.value) throw new Error("Choose a spreadsheet RFQ.");
+    if (!sheet.select.value) throw new Error("Choose the RFQ worksheet that contains the items.");
+    showJob(await postJson("/api/rfq-jobs/from-spreadsheet", {
+      rfq_id: source.select.value, layout: importLayout(),
+    }));
+    await refreshJobs();
+  }
+
+  function sameImportLayout(left, right) {
+    return ["sheet", "first_row", "last_row", "description", "quantity", "unit"].every((key) => left[key] === right[key])
+      && JSON.stringify(Object.entries(left.dimensions).sort()) === JSON.stringify(Object.entries(right.dimensions).sort())
+      && JSON.stringify([...new Set(left.heading_rows)].sort()) === JSON.stringify([...new Set(right.heading_rows)].sort());
+  }
+
   const importButton = action("Import RFQ lines", importRfqLines);
   importButton.disabled = true;
-  ranges.append(sheet.group, importButton);
-  ranges.after(layoutSummary, importSettings);
+  importButton.classList.remove("secondary");
+  const importRow = element("div", undefined, "shared-import-row");
+  importRow.append(sheet.group, importButton);
+  layoutSummary.classList.add("shared-layout-summary");
+  ranges.append(importRow, layoutSummary, importSettings);
+
+  const continueUpload = action("Continue to review values", async () => {
+    if (!template.select.value) throw new Error("Choose a shared costing workbook.");
+    const currentJob = job && (!source.select.value ||
+      (job.rfq_id === source.select.value && sameImportLayout(importLayout(), job.line_import.layout)));
+    if (currentJob) {
+      if (costingMain.dataset.costingFlow !== "shared") setCostingStep(2, steps, approvalControls);
+      status.textContent = `${job.line_import.filename} · ${job.line_import.lines.length} imported rows`;
+    } else {
+      if (importButton.disabled) throw new Error("Choose an RFQ sheet and check its import settings.");
+      await importRfqLines();
+    }
+    costingStepButtons[1].click();
+  });
+  continueUpload.classList.remove("secondary");
+  const continueReview = element("button", "Continue to approval");
+  continueReview.type = "button";
+  continueReview.addEventListener("click", () => costingStepButtons[2].click());
+  const continueDownload = element("button", "Continue to download");
+  continueDownload.type = "button";
+  continueDownload.disabled = true;
+  continueDownload.addEventListener("click", () => costingStepButtons[3].click());
+  for (const [stage, button] of [[1, continueUpload], [2, continueReview], [3, continueDownload]]) {
+    const footer = element("div", undefined, "shared-stage-footer");
+    footer.dataset.costingStage = String(stage);
+    footer.append(button);
+    root.append(footer);
+  }
 
   template.select.addEventListener("change", () => {
     mapping = null;
@@ -407,7 +477,7 @@
     resetReview();
     status.textContent = mapping.version ? `Calculator mapping version ${mapping.version}.` : "Add the calculators used by this workbook.";
   }));
-  advancedButtons.append(action("Review costing questions", async () => {
+  approvalControls.append(action("Review costing questions", async () => {
     requireJob();
     if (!mapping?.version) throw new Error("Load and save reviewed workbook calculators first.");
     await submitReview();
@@ -507,7 +577,7 @@
     status.textContent = "Review filled. Open any row to make changes or answer missing questions.";
   });
   autoFill.classList.remove("secondary");
-  steps.prepend(autoFill);
+  approvalControls.prepend(autoFill);
 
   function requestData() {
     return { template_id: mapping.template_id, mapping_version: mapping.version };
@@ -518,6 +588,7 @@
       ...requestData(), ...(answers ? {answers, base_version: review.version, context: review.context} : {}),
     });
     output.replaceChildren();
+    continueDownload.disabled = true;
     renderQuestions();
   }
 
@@ -560,11 +631,16 @@
       const download = element("a", "Download shared costing workbook");
       download.href = `${base}/shared-calculation/${result.result_id}/download`;
       status.textContent = `${count(result.completed)} calculated · ${count(result.blocked)} blocked · ${result.pending.length} pending`;
-      output.replaceChildren(download, issues);
+      download.className = "download-link";
+      output.replaceChildren(element("h3", "Download workbook"), download, issues);
+      continueDownload.disabled = false;
+      setCostingStep(4, steps, approvalControls);
     });
     approve.classList.remove("secondary");
     approve.disabled = !ready || !review.version;
-    reviewArea.append(approve, page.group, rows, prompt);
+    reviewArea.append(page.group, rows, prompt);
+    approvalArea.replaceChildren(approve);
+    setCostingStep(3, steps, approvalControls);
   }
 
   function comparableText(value) {

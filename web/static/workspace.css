@@ -16,7 +16,20 @@ nav { display:flex; flex-wrap:wrap; gap:.2rem; }
 nav a { padding:.4rem .55rem; color:#d5e5fb; border-radius:.45rem; text-decoration:none; }
 nav a:hover, nav a:focus-visible { background:#254363; color:white; }
 main { width:min(100%, 85rem); margin:0 auto; padding:clamp(.7rem, 2vw, 1.5rem); }
-main > h1 { margin-bottom:.85rem; }
+.workspace-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem 1rem; margin-bottom:.85rem; }
+.codex-connection {
+  display:inline-flex; align-items:center; gap:.45rem; margin-left:auto; padding:.35rem .5rem;
+  background:transparent; border:1px solid var(--line); color:var(--muted); font-size:.82rem; white-space:nowrap;
+}
+.codex-connection:hover:not(:disabled) { background:#fff; }
+.codex-connection:disabled { opacity:1; }
+.connection-switch { position:relative; width:1.9rem; height:1.05rem; border-radius:1rem; background:#b42330; }
+.connection-switch::after {
+  content:""; position:absolute; top:.15rem; left:.15rem; width:.75rem; height:.75rem; border-radius:50%; background:white;
+}
+.codex-connection[data-state="signed_in"] .connection-switch { background:#18794e; }
+.codex-connection[data-state="signed_in"] .connection-switch::after { left:1rem; }
+.codex-connection:is([data-state="checking"], [data-state="pending"]) .connection-switch { background:#78899b; }
 h1 { font-size: clamp(1.7rem, 4vw, 2.65rem); letter-spacing: -.045em; margin: 0; }
 h2 { font-size: 1.12rem; margin: 0 0 .8rem; }
 p { color: var(--muted); line-height: 1.55; margin: .35rem 0; }
@@ -131,6 +144,28 @@ td small { display: block; color: var(--muted); }
   padding:.62rem .7rem; background:#f7faff; border:1px solid var(--line); border-radius:.5rem;
 }
 .costing-details > summary { color:#30465d; }
+#shared-costing-controls { display:grid; grid-template-columns:minmax(0, 1fr); gap:.75rem; margin-top:.75rem; }
+.shared-file-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:.75rem; }
+.shared-file-card, .shared-import-card {
+  display:grid; gap:.6rem; min-width:0; padding:.85rem;
+  background:white; border:1px solid var(--line); border-radius:.55rem;
+}
+.shared-file-card > button { justify-self:start; padding:.45rem .65rem; font-size:.875rem; }
+.shared-file-card select, .shared-saved-job select, .shared-import-row select { width:100%; min-width:0; text-overflow:ellipsis; }
+.shared-import-row, .shared-saved-job {
+  display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:end; gap:.65rem;
+}
+.shared-import-row > button, .shared-saved-job > button { white-space:nowrap; }
+.shared-layout-summary { font-size:.85rem; margin:0; }
+.shared-import-card > details { margin:0; padding:.45rem 0 0; border:0; border-top:1px solid var(--line); background:transparent; }
+.shared-import-card > details > summary { font-size:.85rem; }
+.shared-saved-job { padding:.75rem .85rem; border-top:1px solid var(--line); }
+#shared-costing-controls > :empty { display:none; }
+@media (max-width:700px) {
+  .shared-file-grid, .shared-import-row, .shared-saved-job { grid-template-columns:minmax(0, 1fr); }
+  .shared-import-row > button, .shared-saved-job > button { justify-self:start; white-space:normal; }
+}
+
 .costing-review-content > .form-grid { margin-bottom:.55rem; }
 .costing-review-content > section.subsection, .costing-review .subsection { margin-top:.75rem; }
 .costing-review-filters { justify-content:flex-end; margin-block:.6rem; }
@@ -194,3 +229,20 @@ main details > summary::after { flex:none; margin-right:.45rem; color:var(--acce
 .formula-destinations { display:grid; gap:.65rem; width:100%; }
 .formula-destination { margin:0; min-width:0; }
 .formula-destination fieldset { margin:.55rem 0; }
+
+/* The stage menu changes the visible controls without discarding entered values. */
+main[data-costing-view="1"] [data-costing-stage]:not([data-costing-stage~="1"]),
+main[data-costing-view="2"] [data-costing-stage]:not([data-costing-stage~="2"]),
+main[data-costing-view="3"] [data-costing-stage]:not([data-costing-stage~="3"]),
+main[data-costing-view="4"] [data-costing-stage]:not([data-costing-stage~="4"]) { display:none !important; }
+main:not([data-costing-view="1"]):not([data-costing-flow="shared"]) #shared-costing,
+main[data-costing-flow="shared"]:not([data-costing-view="1"]) #ai-analysis :is(#ai-status, #ai-extraction-details, #ai-map-form, #ai-mapping-details, #review-and-resolve),
+main[data-costing-view="4"]:not([data-costing-flow="shared"]):not([data-costing-flow="legacy"]) #ai-analysis,
+main[data-costing-view="3"] .ai-review-stage-content > :not([data-costing-stage~="3"]),
+main:not([data-costing-view="4"]) #costing-result { display:none !important; }
+.costing-steps { position:sticky; top:0; z-index:5; }
+#costing-stage-hint { margin-bottom:.75rem; }
+#shared-costing-controls > [data-costing-stage="4"] > .download-link { background:var(--accent); color:white; }
+#shared-costing-controls > [data-costing-stage="4"] > .download-link:hover { background:#12489e; }
+
+.shared-stage-footer { display:flex; justify-content:flex-end; padding-top:.75rem; border-top:1px solid var(--line); }

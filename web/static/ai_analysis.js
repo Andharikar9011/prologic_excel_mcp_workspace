@@ -562,36 +562,40 @@ aiMapForm.addEventListener("submit", (event) => {
 });
 showAiFiles(window.costingWorkspace);
 
-const codexSignIn = byId("codex-sign-in");
-const codexCheckLogin = byId("codex-check-login");
+const codexConnection = byId("codex-connection");
 const codexLoginStatus = byId("codex-login-status");
 let codexLoginTimer;
 
 async function updateCodexLogin(start = false) {
   clearTimeout(codexLoginTimer);
-  codexSignIn.disabled = true;
-  codexCheckLogin.disabled = true;
+  codexConnection.disabled = true;
+  codexConnection.dataset.state = "checking";
+  codexLoginStatus.textContent = "Codex: Checking…";
   try {
     const { state } = start ? await postJson("/api/codex/login", {}) : await api("/api/codex/login");
-    const labels = {
-      signed_in: "Codex is signed in with ChatGPT.",
-      signed_out: "Sign in with ChatGPT to use Codex for RFQ analysis.",
-      other_login: "Codex is signed in using another method. Choose ChatGPT to use your subscription.",
+    const descriptions = {
+      signed_in: "Codex is signed in with ChatGPT. Click to refresh the connection status.",
+      signed_out: "Click to check sign-in and connect with ChatGPT.",
+      other_login: "Click to connect with ChatGPT using your subscription.",
       pending: "Complete sign-in in the browser opened by Codex. This page will update automatically.",
-      expired: "Sign-in expired. Click Sign in with ChatGPT to try again.",
-      failed: "Codex could not complete sign-in. Try again from this computer.",
-      unavailable: "Codex is unavailable. Install Codex or set EXCEL_CODEX_BIN, then check again.",
+      expired: "Sign-in expired. Click to try again.",
+      failed: "Codex could not complete sign-in. Click to try again.",
+      unavailable: "Codex is unavailable. Install Codex or set EXCEL_CODEX_BIN, then click to check again.",
     };
-    codexLoginStatus.textContent = labels[state];
-    if (state === "signed_out" || state === "pending") byId("codex-controls").open = true;
-    codexSignIn.disabled = ["signed_in", "pending", "unavailable"].includes(state);
+    codexConnection.dataset.state = state;
+    codexConnection.title = descriptions[state];
+    codexLoginStatus.textContent = state === "signed_in" ? "Codex: Connected"
+      : state === "pending" ? "Codex: Signing in…" : "Codex: Disconnected";
     if (state === "pending") codexLoginTimer = setTimeout(updateCodexLogin, 2000);
   } catch (failure) {
-    codexLoginStatus.textContent = failure.message;
+    codexConnection.dataset.state = "failed";
+    codexConnection.title = failure.message;
+    codexLoginStatus.textContent = "Codex: Disconnected";
   } finally {
-    codexCheckLogin.disabled = false;
+    codexConnection.disabled = codexConnection.dataset.state === "pending";
   }
 }
-codexSignIn.addEventListener("click", () => updateCodexLogin(true));
-codexCheckLogin.addEventListener("click", () => updateCodexLogin());
+codexConnection.addEventListener("click", () => {
+  updateCodexLogin(codexConnection.dataset.state !== "signed_in");
+});
 updateCodexLogin();
