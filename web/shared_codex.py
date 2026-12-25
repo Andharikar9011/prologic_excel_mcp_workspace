@@ -16,6 +16,7 @@ from .calculator_mappings import load_calculator_set
 from .catalogs import catalog_action
 from .costing_questions import Answer, ReviewRequest, build_costing_review
 from .mappings import template
+from .product_cost_sources import individual_calculator_id
 
 
 class ExtractedInput(Record):
@@ -72,6 +73,14 @@ def propose_answers(snapshot, mapping, provider, workbook=None):
     choices = {f"calculator:{key}": (item["label"], [key]) for key, item in calculators.items()}
     choices.update({f'product:{item["id"]}': (item["label"], [part["calculator_id"] for part in item["components"]])
                     for item in mapping["products"]})
+    primary_choices = set(choices)
+    for item in snapshot["rows"]:
+        source = item.get("product_source", {})
+        if source.get("calculator"):
+            key = individual_calculator_id(source)
+            calculator = {**source["calculator"], "id": key}
+            calculators[key] = calculator
+            choices[f"calculator:{key}"] = (calculator["label"], [key])
     standard_counts = {f'product:{item["id"]}' for item in mapping["products"] if item.get("standard_counts")}
     descriptions = [
         {"mapping": key, "label": label, "inputs": [
@@ -84,12 +93,12 @@ def propose_answers(snapshot, mapping, provider, workbook=None):
     ]
     groups = {}
     for item in snapshot["rows"]:
-        if not item["pending"]:
+        if not item["pending"] or (item.get("product_source", {}).get("selection") and not item.get("assigned_mapping")):
             continue
         line = item["line"]
         if not line["description"]:
             continue
-        selected = next((entry["value"] for entry in item["confirmed"] if entry["question"]["id"] == "mapping"), None)
+        selected = item.get("assigned_mapping") or next((entry["value"] for entry in item["confirmed"] if entry["question"]["id"] == "mapping"), None)
         key = json.dumps([line["description"], line["dimensions"], selected], sort_keys=True)
         groups.setdefault(key, []).append(item)
     representatives = {items[0]["line"]["row"]: (key, items) for key, items in groups.items()}
@@ -114,7 +123,7 @@ def propose_answers(snapshot, mapping, provider, workbook=None):
             key, items = representatives[row.row]
             description, dimensions, selected = json.loads(key)
             option = selected or row.mapping
-            if option not in choices or selected and row.mapping not in {None, selected}:
+            if option not in choices or (selected is None and option not in primary_choices) or selected and row.mapping not in {None, selected}:
                 continue
             rows = [item["line"]["row"] for item in items]
             if selected is None:
@@ -137,10 +146,13 @@ def propose_answers(snapshot, mapping, provider, workbook=None):
                                            unit=unit, note=f"Codex RFQ citation: {quote}"))
             standards = standard_targets(calculators, choices[option][1])
             for question in sorted(set(row.use_standard_inputs) & standards.keys() - candidates.keys()):
-                if workbook is None:
-                    continue
                 field = standards[question]
-                value = workbook[field["sheet"]][field["cell"].upper()].value
+                if items[0].get("assigned_mapping"):
+                    value = next((entry["proposed"] for entry in items[0]["pending"] if entry["id"] == question), None)
+                elif workbook is not None:
+                    value = workbook[field["sheet"]][field["cell"].upper()].value
+                else:
+                    continue
                 affected = [item["line"]["row"] for item in items if not any(
                     answer["question"]["id"] == question for answer in item["confirmed"])]
                 if affected and value is not None and str(value).strip():

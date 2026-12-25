@@ -266,7 +266,7 @@ async def discover_calculators(request):
         if not groups:
             raise ValueError("The RFQ has no product descriptions to match.")
         if data.product_row is not None:
-            groups = [group for group in groups if group["row"] == data.product_row]
+            groups = [group for group in groups if data.product_row in group["rows"]]
             if not groups:
                 raise ValueError("Choose a current product group.")
         elif data.sheet or data.output:

@@ -184,3 +184,102 @@ assert book["Costing Summary"]["K4"].value == "Unresolved"
 assert book["Calculator"]["B1"].value == "=A1*10"
 `, await artifact.path()]);
 });
+
+test("individual product costing supports manual prices, supplementary cells and a separate Codex calculator", async ({page}) => {
+  page.setDefaultTimeout(10000);
+  await page.goto("/#ai-analysis");
+  const flow = page.locator("#shared-costing");
+  await flow.locator(":scope > summary").click();
+  const upload = (name, kind) => ({name, mimeType: "application/octet-stream", buffer: workbook(kind)});
+  await flow.getByLabel("Upload spreadsheet RFQ", {exact: true}).setInputFiles(upload("individual-rfq.xlsx", "rfq"));
+  await flow.getByLabel("Upload shared costing workbook", {exact: true}).setInputFiles(upload("individual-main.xlsx", "cost"));
+  await expect(flow.getByRole("status")).toContainText("Uploaded and selected individual-main.xlsx");
+  await flow.getByRole("combobox", {name: "RFQ sheet", exact: true}).selectOption("Tool list");
+  await expect(flow.getByText("Rows 2–4 · Description A · Quantity B")).toBeVisible();
+  await flow.getByRole("button", {name: "Continue to review values"}).click();
+  await expect(flow.getByRole("status")).toContainText("3 imported rows");
+  await page.route("**/suggest-calculators", async (route) => {
+    const current = await page.request.get(route.request().url().replace("suggest-calculators", "calculators"));
+    const {version, template_sha256} = await current.json();
+    const individual = Boolean(route.request().postDataJSON().product_row);
+    const calculators = individual ? [{id: "individual", label: "Individual calculator", fields: [
+      {label: "Length", sheet: "Calculator", cell: "A1", unit: "m", role: "input"},
+      {label: "Unit cost", sheet: "Calculator", cell: "B1", unit: "INR", role: "output"},
+    ]}] : [];
+    const pending_products = individual ? [] : [
+      {row: 2, rows: [2, 3], label: "PRB fallback", sheets: [], selected_sheet: null, outputs: [], reason: "Choose a worksheet."},
+      {row: 4, rows: [4], label: "Unknown fallback", sheets: [], selected_sheet: null, outputs: [], reason: "Choose a worksheet."},
+    ];
+    await route.fulfill({json: {base_version: version, template_sha256, calculators, pending_products, warnings: []}});
+  });
+  await flow.getByRole("button", {name: "Suggest calculator mappings"}).click();
+  const prb = flow.locator("details").filter({has: page.locator("summary").filter({hasText: /^PRB fallback$/})}).last();
+  await prb.locator(":scope > summary").click();
+  await prb.getByText("Other costing sources", {exact: true}).click();
+  await prb.getByText("Enter individual item cost", {exact: true}).click();
+  await prb.getByLabel("Unit cost", {exact: true}).fill("100");
+  await prb.getByRole("textbox", {name: "Cost currency", exact: true}).fill("INR");
+  await prb.getByRole("button", {name: "Save individual cost"}).click();
+  await expect(prb.getByText("Saved unit cost: 100 INR")).toBeVisible();
+  await prb.getByLabel("RFQ product row").selectOption("3");
+  await prb.getByText("Individual product costing workbook", {exact: true}).click();
+  await prb.getByLabel("Upload product costing workbook", {exact: true}).setInputFiles(upload("individual-calculator.xlsx", "cost"));
+  await expect(prb.getByLabel("Product workbook sheet")).toHaveValue("Calculator");
+  await prb.getByRole("button", {name: "Scan workbook with Codex"}).click();
+  await prb.getByRole("button", {name: "Save reviewed calculators"}).click();
+  await expect(prb.getByLabel("Saved product calculator")).toHaveValue("individual");
+  await prb.getByRole("button", {name: "Use calculator for this row"}).click();
+  await expect(prb.getByText("Assigned calculator: Individual calculator")).toBeVisible();
+
+  await prb.getByText("Supplementary data or cost sheets", {exact: true}).click();
+  await prb.getByLabel("Upload supplementary data or cost workbook", {exact: true}).setInputFiles(upload("individual-data.xlsx", "cost"));
+  await expect(flow.getByRole("status")).toContainText("Uploaded and selected individual-data.xlsx");
+  await prb.getByRole("button", {name: "Attach supplementary workbook"}).click();
+  await expect(prb.getByRole("paragraph").filter({hasText: /^individual-data.xlsx$/})).toBeVisible();
+
+  const unknown = flow.locator("details").filter({has: page.locator("summary").filter({hasText: /^Unknown fallback$/})}).last();
+  await unknown.locator(":scope > summary").click();
+  await unknown.getByText("Other costing sources", {exact: true}).click();
+  await unknown.getByText("Supplementary data or cost sheets", {exact: true}).click();
+  await unknown.getByRole("combobox", {name: "Supplementary workbook", exact: true}).selectOption({label: "individual-data.xlsx (version 1)"});
+  await unknown.getByRole("button", {name: "Attach supplementary workbook"}).click();
+  await unknown.getByLabel("Cost cell", {exact: true}).fill("A1");
+  await unknown.getByRole("textbox", {name: "Cost currency", exact: true}).fill("INR");
+  await unknown.getByRole("button", {name: "Use supplementary cell as unit cost"}).click();
+  await expect(unknown.getByText("Saved unit cost: 2 INR")).toBeVisible();
+
+  await flow.getByRole("button", {name: "Continue to approval"}).click();
+  await flow.getByRole("button", {name: "Review costing questions"}).click();
+  await expect(flow.getByText("2 rows ready · 1 rows need answers")).toBeVisible();
+  const row = flow.locator("details").filter({has: page.locator("summary").filter({hasText: /^Row 3 ·/})}).last();
+  await row.locator(":scope > summary").click();
+  await row.getByText("Use supplementary data", {exact: true}).click();
+  await row.getByLabel("Supplementary cell", {exact: true}).fill("A1");
+  await row.getByRole("button", {name: "Find supplementary value"}).click();
+  await row.getByRole("button", {name: "Use this supplementary value"}).click();
+  await expect(flow.getByText("3 rows ready · 0 rows need answers")).toBeVisible();
+  await flow.getByRole("button", {name: "Approve and calculate ready rows"}).click();
+  await expect(flow.getByRole("status")).toContainText("3 calculated · 0 blocked · 0 pending");
+  const downloaded = page.waitForEvent("download");
+  await flow.getByRole("link", {name: "Download shared costing workbook"}).click();
+  const artifact = await downloaded;
+  execFileSync(python, ["-c", `
+import sys
+from io import BytesIO
+from pathlib import Path
+from openpyxl import load_workbook
+book = load_workbook(BytesIO(Path(sys.argv[1]).read_bytes()))
+final = book["Finalized Calculations"]
+assert [final.cell(row, 11).value for row in range(2, 5)] == [100, 20, 2]
+assert "individual-data.xlsx" in final["E3"].value
+assert "individual-calculator.xlsx" in final["E3"].value
+assert "individual-data.xlsx" in final["E4"].value
+assert book["Calculator"]["B1"].value == "=A1*10"
+`, await artifact.path()]);
+  await page.getByRole("navigation", {name: "Costing steps"}).getByRole("button", {name: "Upload RFQ"}).click();
+  await flow.getByRole("button", {name: "Open spreadsheet job"}).click();
+  await expect(flow.getByText("Review the saved individual costing source.", {exact: true})).toHaveCount(3);
+  await flow.getByRole("button", {name: "Continue to approval"}).click();
+  await flow.getByRole("button", {name: "Review costing questions"}).click();
+  await expect(flow.getByText("3 rows ready · 0 rows need answers")).toBeVisible();
+});

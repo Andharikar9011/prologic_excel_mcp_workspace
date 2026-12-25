@@ -33,6 +33,7 @@ from .process_plans import load_process_plan, propose_process_plan, save_process
 from .prices import load_price_approvals, save_price_approval
 from .rfq import extract_rfq
 from .rfq_batch import calculate_batch, download_job, retry_product, review_product
+from .product_cost_sources import product_sources, product_supplement_value
 from .shared_codex import extract_shared_costing
 from .shared_export import download_shared_workbook, shared_workbook_status
 from .shared_calculation import calculate_shared_workbook
@@ -160,6 +161,8 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/rfq-jobs/{job_id}/shared-calculation/{result_id}/download", download_shared_workbook),
         Route("/api/rfq-jobs/{job_id}/shared-calculation", calculate_shared_workbook, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}/codex-extraction", extract_shared_costing, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/product-sources/{template_id}/supplement-value", product_supplement_value, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/product-sources/{template_id}", product_sources, methods=["GET", "POST"]),
         Route("/api/rfq-jobs/{job_id}/questionnaire", review_costing_questions, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}/lines", import_job_lines, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}/review", review_product, methods=["POST"]),

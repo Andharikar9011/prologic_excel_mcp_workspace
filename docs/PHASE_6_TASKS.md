@@ -9,6 +9,7 @@ Tasks are added and implemented individually as requested.
 | P6-03 | Clickable workflow sections | Complete — 14 browser tests passed (including targeted reruns); live Codex test skipped |
 | P6-04 | Move RFQ value fill and costing questions to approval | Complete — shared costing browser workflow passed |
 | P6-05 | Continue buttons between shared costing stages | Complete — shared costing browser workflow passed |
+| P6-06 | Individual product costing sources | Complete — existing and individual-source browser workflows and six backend regressions passed |
 
 ## P6-01 · Codex connection toggle
 
@@ -51,3 +52,14 @@ Tasks are added and implemented individually as requested.
 - Approval continuation opens the download stage once a workbook is ready.
 
 **Accept when** the buttons advance the stage menu, preserve the selected job, and respect calculation readiness.
+
+## P6-06 · Individual product costing sources
+
+- Keep shared workbook sheet discovery as the first option.
+- For each RFQ product row, including successfully mapped rows, offer a separately uploaded workbook, a reviewed calculator created with Codex, supplementary data/cost workbooks, or a directly entered unit cost and currency.
+- Save source choices per RFQ row, resolve supplementary values from explicit cells, and include the reviewed source and calculated or supplied cost in the exported workbook.
+- Preserve the review and approval gate before computing extended costs.
+
+**Accept when** shared and individual sources can be processed together and exported with their evidence.
+
+Verification: The browser test assigns a manual cost, creates and reviews a calculator from an individual workbook using a simulated Codex draft, attaches supplementary data for a calculator input, takes a unit cost from a supplementary cell, calculates, verifies the exported costs and evidence, and reopens the saved job. Live Codex discovery was not exercised.

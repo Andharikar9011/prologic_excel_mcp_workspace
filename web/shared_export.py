@@ -76,10 +76,15 @@ def write_export(source, target, saved):
                 inputs = [{
                     "cell": f'{item["field"]["sheet"]}!{item["field"]["cell"]}',
                     "value": item["value"], "unit": item["field"]["unit"], "decision": item["decision"],
+                    **({"source": item["source"]} if item.get("source") else {}),
                 } for item in config["inputs"]]
+                if config.get("cost_source"):
+                    inputs.append({"cost_source": config["cost_source"]})
+                if config.get("workbook"):
+                    inputs.append({"workbook": config["workbook"]})
                 append_values(final, [
                     identifier, source_rows if final.max_row + 1 == start else None,
-                    component["calculator_id"], component["count"],
+                    config.get("workbook", {}).get("calculator_id", component["calculator_id"]), component["count"],
                     json.dumps(inputs, ensure_ascii=False), output["sheet"], output["cell"],
                     output["formula"], number(component["unit_cost"]), output["unit"],
                     unit_cost if final.max_row + 1 == start else None,

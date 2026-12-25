@@ -15,17 +15,19 @@
   const advanced = element("details", undefined, "costing-details");
   const advancedButtons = element("div", undefined, "form-grid");
   const pendingDiscovery = element("div");
+  const otherProductSources = element("div");
   advanced.append(element("summary", "Manual review and calculator setup"), advancedButtons, pendingDiscovery, editor);
   let addDiscoveredCalculators;
   let discoveryProducts = [];
   for (const node of [setup, ranges, savedJobs]) node.dataset.costingStage = "1";
-  for (const node of [steps, advanced]) node.dataset.costingStage = "2";
+  for (const node of [steps, advanced, otherProductSources]) node.dataset.costingStage = "2";
   for (const node of [approvalControls, reviewArea, approvalArea]) node.dataset.costingStage = "3";
   output.dataset.costingStage = "4";
-  root.append(setup, ranges, savedJobs, steps, approvalControls, status, advanced, reviewArea, approvalArea, output);
+  root.append(setup, ranges, savedJobs, steps, approvalControls, status, advanced, otherProductSources, reviewArea, approvalArea, output);
   let job;
   let mapping;
   let review;
+  let productSources = new Map();
   let busy = false;
 
   function field(label, type = "text", value = "") {
@@ -81,6 +83,8 @@
     const rfq = source.select.value;
     if (job && job.rfq_id !== rfq) {
       job = null;
+      productSources = new Map();
+      renderOtherProductSources();
       resetReview();
       if (costingMain.dataset.costingFlow === "shared") setCostingStep(1);
     }
@@ -222,10 +226,26 @@
     return `/api/rfq-jobs/${job.job_id}`;
   }
 
-  function showJob(saved) {
+  async function showJob(saved) {
     if (!saved.line_import) throw new Error("This job has no imported spreadsheet lines.");
     job = saved;
+    productSources = new Map();
     resetReview();
+    discoveryProducts = [];
+    pendingDiscovery.replaceChildren();
+    if (template.select.value) {
+      await loadProductSources();
+      if (productSources.size) {
+        const coordinates = await readWorkbookCoordinates(template.select.value);
+        discoveryProducts = [...productSources.keys()].map((row) => ({
+          row, rows: [row], label: job.line_import.lines.find((line) => line.row === row)?.description || `Row ${row}`,
+          sheets: [], outputs: [], reason: "Review the saved individual costing source.",
+        }));
+        showPendingDiscovery(coordinates.worksheets);
+        advanced.open = true;
+      }
+    }
+    renderOtherProductSources();
     status.textContent = `${saved.line_import.filename} · ${saved.line_import.lines.length} imported rows`;
     setCostingStep(2, steps, approvalControls);
   }
@@ -240,7 +260,7 @@
   }
   savedJobs.append(jobs.group, action("Open spreadsheet job", async () => {
     if (!jobs.select.value) throw new Error("Choose a saved spreadsheet costing job.");
-    showJob(await api(`/api/rfq-jobs/${jobs.select.value}`));
+    await showJob(await api(`/api/rfq-jobs/${jobs.select.value}`));
   }));
   function importLayout() {
     const dimensionEntries = dimensions.input.value.split(",").map((value) => value.trim()).filter(Boolean);
@@ -258,7 +278,7 @@
   async function importRfqLines() {
     if (!source.select.value) throw new Error("Choose a spreadsheet RFQ.");
     if (!sheet.select.value) throw new Error("Choose the RFQ worksheet that contains the items.");
-    showJob(await postJson("/api/rfq-jobs/from-spreadsheet", {
+    await showJob(await postJson("/api/rfq-jobs/from-spreadsheet", {
       rfq_id: source.select.value, layout: importLayout(),
     }));
     await refreshJobs();
@@ -306,22 +326,32 @@
     root.append(footer);
   }
 
-  template.select.addEventListener("change", () => {
+  template.select.addEventListener("change", async () => {
     mapping = null;
+    productSources = new Map();
     addDiscoveredCalculators = null;
     discoveryProducts = [];
     pendingDiscovery.replaceChildren();
     editor.replaceChildren();
+    renderOtherProductSources();
     resetReview();
+    if (job && template.select.value) {
+      try {
+        await loadProductSources();
+        renderOtherProductSources();
+      } catch (error) { status.textContent = error.message; }
+    }
   });
   const mappingPath = () => {
     if (!template.select.value) throw new Error("Choose a shared costing workbook.");
     return `/api/templates/${template.select.value}/calculators`;
   };
 
-  function mappingForm(coordinates, suggestions = [], warnings = []) {
+  function mappingForm(coordinates, suggestions = [], warnings = [], individual = null) {
+    let currentMapping = individual?.mapping || mapping;
+    const targetEditor = individual?.editor || editor;
     const panel = element("details", undefined, "costing-details");
-    panel.open = !mapping.version || suggestions.length > 0 || warnings.length > 0;
+    panel.open = !currentMapping.version || suggestions.length > 0 || warnings.length > 0;
     panel.append(element("summary", "Review calculator mappings"));
     for (const warning of warnings) panel.append(element("p", warning));
     const calculators = element("div");
@@ -431,9 +461,9 @@
       recipes.append(node);
       recipeCards.push(card);
     }
-    for (const item of mapping.calculators) addCalculator(item);
+    for (const item of currentMapping.calculators) addCalculator(item);
     for (const item of suggestions) addCalculator(item, true);
-    for (const item of mapping.products) addRecipe(item);
+    for (const item of currentMapping.products) addRecipe(item);
     const buttons = element("div", undefined, "form-grid");
     buttons.append(action("Add calculator", () => addCalculator()), action("Add combined product", () => addRecipe()),
       action("Save reviewed calculators", async () => {
@@ -448,15 +478,20 @@
           throw new Error("Confirm the unit for " + value.sheet + "!" + (value.cell || "the mapped cell") +
             (missing.length > 1 ? " and " + (missing.length - 1) + " other mapped cells." : "."));
         }
-        mapping = await postJson(mappingPath(), {
-          template_id: mapping.template_id, template_sha256: mapping.template_sha256, base_version: mapping.version,
+        currentMapping = await postJson(`/api/templates/${currentMapping.template_id}/calculators`, {
+          template_id: currentMapping.template_id, template_sha256: currentMapping.template_sha256, base_version: currentMapping.version,
           reviewed: true, calculators: calcCards.map((entry) => entry.read()), products: recipeCards.map((entry) => entry.read()),
         });
-        resetReview();
-        status.textContent = `Saved calculator mapping version ${mapping.version}.`;
+        if (individual) individual.onSave(currentMapping);
+        else {
+          mapping = currentMapping;
+          resetReview();
+        }
+        status.textContent = `Saved calculator mapping version ${currentMapping.version}.`;
       }));
     panel.append(calculators, recipes, buttons);
-    editor.replaceChildren(panel);
+    targetEditor.replaceChildren(panel);
+    if (individual) { panel.open = true; return; }
     addDiscoveredCalculators = (entries, issues) => {
       const ids = new Set(calcCards.map((card) => card.read().id));
       for (const entry of entries) {
@@ -479,7 +514,9 @@
   }));
   approvalControls.append(action("Review costing questions", async () => {
     requireJob();
-    if (!mapping?.version) throw new Error("Load and save reviewed workbook calculators first.");
+    mapping ||= await api(mappingPath());
+    await loadProductSources();
+    if (!mapping.version && !productSources.size) throw new Error("Load and save reviewed workbook calculators first.");
     await submitReview();
   }));
 
@@ -488,6 +525,213 @@
           job.line_import.layout.sheet !== sheet.select.value))) {
       await importRfqLines();
     }
+  }
+
+  function sourcesPath() {
+    if (!template.select.value) throw new Error("Choose a shared costing workbook.");
+    return `${requireJob()}/product-sources/${template.select.value}`;
+  }
+
+  async function loadProductSources() {
+    const jobId = job?.job_id;
+    const templateId = template.select.value;
+    const {sources} = await api(sourcesPath());
+    if (job?.job_id === jobId && template.select.value === templateId) {
+      productSources = new Map(sources.map((entry) => [entry.row, entry]));
+    }
+  }
+
+  async function saveProductSource(row, selection, supplementIds) {
+    const saved = await postJson(sourcesPath(), {row, selection, supplement_ids: supplementIds});
+    if (saved.selection || saved.supplements.length) productSources.set(row, saved);
+    else productSources.delete(row);
+    resetReview();
+    return saved;
+  }
+
+  function productFallback(product) {
+    const details = element("details", undefined, "costing-details product-fallback");
+    details.append(element("summary", product.fallbackTitle || "Other costing sources"));
+    const rowNumbers = product.rows?.length ? product.rows : [product.row];
+    const selectedRow = selectField("RFQ product row", rowNumbers.map((row) => {
+      const line = job.line_import.lines.find((item) => item.row === row);
+      return [String(row), `${row} · ${line?.description || product.label}`];
+    }));
+    const body = element("div");
+    details.append(selectedRow.group, body);
+    function render() {
+      body.replaceChildren();
+      const row = Number(selectedRow.select.value);
+      let saved = productSources.get(row) || {selection: null, supplements: []};
+      const current = element("p");
+      function showCurrent() {
+        const selection = saved.selection;
+        current.textContent = selection?.kind === "calculator" ? `Assigned calculator: ${saved.calculator.label} · ${saved.workbook.filename}`
+          : selection ? `Saved unit cost: ${saved.cost} ${selection.unit}` : "Choose a cost source for this RFQ row.";
+        if (saved.invalid) current.textContent += ` · ${saved.invalid}`;
+        current.classList.toggle("error", Boolean(saved.invalid));
+      }
+      const manual = element("details", undefined, "costing-details");
+      const cost = field("Unit cost", "text", saved.selection?.kind === "manual" ? saved.selection.cost : "");
+      const currency = field("Cost currency", "text", saved.selection?.kind === "manual" ? saved.selection.unit : "");
+      const note = field("Cost reference (optional)", "text", saved.selection?.note || "");
+      const manualFields = element("div", undefined, "form-grid");
+      manualFields.append(cost.group, currency.group, note.group, action("Save individual cost", async () => {
+        if (!cost.input.value.trim() || !currency.input.value.trim()) throw new Error("Enter the unit cost and currency.");
+        saved = await saveProductSource(row, {kind: "manual", cost: cost.input.value, unit: currency.input.value, note: note.input.value},
+          saved.supplements.map((item) => item.upload_id));
+        showCurrent();
+        manual.open = false;
+        status.textContent = `Saved individual unit cost for row ${row}.`;
+      }));
+      manual.append(element("summary", "Enter individual item cost"), manualFields);
+
+      const alternate = element("details", undefined, "costing-details");
+      alternate.append(element("summary", "Individual product costing workbook"));
+      const workbook = selectField("Product costing workbook", [["", "Choose workbook"],
+        ...(window.costingWorkspace?.uploads || []).filter((file) => file.kind === "template").map((file) => [file.upload_id, mappingFileOption(file).label])]);
+      alternate.addEventListener("toggle", () => {
+        if (alternate.open) updateOptions(workbook.select, "Choose workbook",
+          (window.costingWorkspace?.uploads || []).filter((item) => item.kind === "template").map(mappingFileOption));
+      });
+      const alternateSheet = selectField("Product workbook sheet", [["", "Let Codex choose"]]);
+      const calculator = selectField("Saved product calculator", [["", "Choose calculator"]]);
+      const alternateEditor = element("div");
+      const alternateControls = element("div", undefined, "form-grid");
+      let alternateMapping;
+      let alternateCoordinates;
+      function showCalculators() {
+        updateOptions(calculator.select, "Choose calculator", (alternateMapping?.calculators || []).map((entry) => ({key: entry.id, label: entry.label})));
+        if (alternateMapping?.calculators.length === 1) calculator.select.value = alternateMapping.calculators[0].id;
+        if (saved.selection?.workbook_id === workbook.select.value) calculator.select.value = saved.selection.calculator_id;
+      }
+      async function loadAlternate() {
+        alternateEditor.replaceChildren();
+        alternateMapping = null;
+        alternateCoordinates = null;
+        if (!workbook.select.value) { showCalculators(); return; }
+        const id = workbook.select.value;
+        const [loaded, coordinates] = await Promise.all([api(`/api/templates/${id}/calculators`), readWorkbookCoordinates(id)]);
+        if (id !== workbook.select.value) return;
+        alternateMapping = loaded;
+        alternateCoordinates = coordinates.worksheets;
+        updateOptions(alternateSheet.select, "Let Codex choose", alternateCoordinates.map(({name}) => ({key: name, label: name})));
+        if (alternateCoordinates.length === 1) alternateSheet.select.value = alternateCoordinates[0].name;
+        showCalculators();
+      }
+      workbook.select.addEventListener("change", () => loadAlternate().catch((error) => { status.textContent = error.message; }));
+      const editAlternate = (suggestions = [], warnings = []) => mappingForm(alternateCoordinates, suggestions, warnings, {
+        mapping: alternateMapping, editor: alternateEditor, onSave: (result) => {
+          alternateMapping = result; showCalculators();
+        },
+      });
+      alternateControls.append(workbook.group, ...uploadControl("Upload product costing workbook", "template", workbook.select),
+        alternateSheet.group, action("Scan workbook with Codex", async () => {
+          if (!alternateMapping) await loadAlternate();
+          if (!alternateMapping) throw new Error("Choose a product costing workbook.");
+          const proposal = await postJson(`/api/templates/${workbook.select.value}/suggest-calculators`, {
+            job_id: job.job_id, product_row: row, sheet: alternateSheet.select.value || null,
+          });
+          if (proposal.base_version !== alternateMapping.version || proposal.template_sha256 !== alternateMapping.template_sha256)
+            throw new Error("The product workbook mapping changed. Reload it and scan again.");
+          const warnings = [...proposal.warnings, ...(proposal.pending_products || []).map((entry) => entry.reason)];
+          editAlternate(proposal.calculators, warnings);
+          status.textContent = proposal.calculators.length ? "Review and save the suggested product calculator."
+            : "Choose a worksheet or create the calculator manually.";
+        }), action("Edit product calculators", async () => {
+          if (!alternateMapping) await loadAlternate();
+          if (!alternateMapping) throw new Error("Choose a product costing workbook.");
+          editAlternate();
+        }), calculator.group, action("Use calculator for this row", async () => {
+          if (!alternateMapping?.version || !calculator.select.value) throw new Error("Save and select a reviewed product calculator.");
+          saved = await saveProductSource(row, {kind: "calculator", workbook_id: workbook.select.value,
+            mapping_version: alternateMapping.version, calculator_id: calculator.select.value}, saved.supplements.map((item) => item.upload_id));
+          showCurrent();
+          status.textContent = `Assigned the reviewed product calculator to row ${row}.`;
+        }));
+      alternate.append(alternateControls, alternateEditor);
+      if (saved.selection?.kind === "calculator") {
+        workbook.select.value = saved.selection.workbook_id;
+        loadAlternate().catch((error) => { status.textContent = error.message; });
+      }
+
+      const supplement = element("details", undefined, "costing-details");
+      supplement.append(element("summary", "Supplementary data or cost sheets"));
+      const available = selectField("Supplementary workbook", [["", "Choose workbook"],
+        ...(window.costingWorkspace?.uploads || []).filter((file) => file.kind === "supplement").map((file) => [file.upload_id, mappingFileOption(file).label])]);
+      supplement.addEventListener("toggle", () => {
+        if (!supplement.open) return;
+        const selected = available.select.value;
+        updateOptions(available.select, "Choose workbook", (window.costingWorkspace?.uploads || [])
+          .filter((item) => item.kind === "supplement").map(mappingFileOption));
+        if ([...available.select.options].some((option) => option.value === selected)) available.select.value = selected;
+      });
+      const attached = selectField("Attached cost workbook", []);
+      const costSheet = selectField("Cost sheet", []);
+      const costCell = field("Cost cell");
+      const supplementCurrency = field("Cost currency");
+      const files = element("p");
+      function showSheets() {
+        const item = saved.supplements.find((entry) => entry.upload_id === attached.select.value);
+        updateOptions(costSheet.select, "Choose a worksheet", (item?.sheets || []).map((name) => ({key: name, label: name})));
+        if (item?.sheets.length === 1) costSheet.select.value = item.sheets[0];
+      }
+      function showAttachments() {
+        updateOptions(attached.select, "Choose attached workbook", saved.supplements.map((entry) => ({key: entry.upload_id, label: entry.filename})));
+        if (saved.supplements.length === 1) attached.select.value = saved.supplements[0].upload_id;
+        files.textContent = saved.supplements.map((entry) => entry.filename).join(" · ") || "No supplementary workbooks attached.";
+        showSheets();
+      }
+      attached.select.addEventListener("change", showSheets);
+      const attachControls = element("div", undefined, "form-grid");
+      attachControls.append(available.group, ...uploadControl("Upload supplementary data or cost workbook", "supplement", available.select),
+        action("Attach supplementary workbook", async () => {
+          if (!available.select.value) throw new Error("Choose a supplementary workbook.");
+          saved = await saveProductSource(row, saved.selection, [...new Set([...saved.supplements.map((item) => item.upload_id), available.select.value])]);
+          showAttachments();
+          status.textContent = `Attached supplementary workbook to row ${row}.`;
+        }));
+      const fixedControls = element("div", undefined, "form-grid");
+      fixedControls.append(attached.group, costSheet.group, costCell.group, supplementCurrency.group,
+        action("Use supplementary cell as unit cost", async () => {
+          if (!attached.select.value || !costSheet.select.value || !costCell.input.value.trim() || !supplementCurrency.input.value.trim())
+            throw new Error("Choose the attached workbook, sheet, cell and currency.");
+          saved = await saveProductSource(row, {kind: "supplement", unit: supplementCurrency.input.value,
+            cell_source: {upload_id: attached.select.value, sheet: costSheet.select.value, cell: costCell.input.value.trim()}},
+            saved.supplements.map((item) => item.upload_id));
+          showCurrent();
+          status.textContent = `Saved supplementary unit cost for row ${row}.`;
+        }));
+      supplement.append(attachControls, files, fixedControls, action("Detach selected supplementary workbook", async () => {
+        if (!attached.select.value) throw new Error("Choose an attached workbook.");
+        const id = attached.select.value;
+        if (saved.selection?.cell_source?.upload_id === id) throw new Error("Clear the individual cost source before detaching its cost workbook.");
+        saved = await saveProductSource(row, saved.selection, saved.supplements.filter((entry) => entry.upload_id !== id).map((entry) => entry.upload_id));
+        showCurrent();
+        showAttachments();
+        status.textContent = `Detached supplementary workbook from row ${row}.`;
+      }));
+      showAttachments();
+      const clear = action("Clear individual cost source", async () => {
+        saved = await saveProductSource(row, null, saved.supplements.map((item) => item.upload_id));
+        showCurrent();
+        status.textContent = `Cleared the individual cost source for row ${row}.`;
+      });
+      showCurrent();
+      body.append(current, alternate, supplement, manual, clear);
+    }
+    selectedRow.select.addEventListener("change", render);
+    render();
+    return details;
+  }
+
+  function renderOtherProductSources() {
+    otherProductSources.replaceChildren();
+    if (!job || !template.select.value) return;
+    const shown = new Set(discoveryProducts.flatMap((product) => product.rows || [product.row]));
+    const rows = job.line_import.lines.filter((line) => line.status !== "heading" && !shown.has(line.row)).map((line) => line.row);
+    if (rows.length) otherProductSources.append(productFallback({row: rows[0], rows,
+      label: "Individual product", fallbackTitle: "Individual product sources"}));
   }
 
   function showPendingDiscovery(worksheets) {
@@ -513,15 +757,17 @@
         discoveryProducts = discoveryProducts.filter((item) => item.row !== product.row);
         showPendingDiscovery(worksheets);
       }));
-      panel.append(element("summary", product.label), element("p", product.reason), controls);
+      panel.append(element("summary", product.label), element("p", product.reason), controls, productFallback(product));
       pendingDiscovery.append(panel);
     }
+    renderOtherProductSources();
   }
 
   async function suggestMappings(selection = {}) {
     const path = mappingPath();
     const id = template.select.value;
     await ensureSelectedJob();
+    await loadProductSources();
     status.textContent = "Codex is matching RFQ products to workbook worksheets and formulas…";
     const [saved, coordinates, suggestions] = await Promise.all([
       api(path),
@@ -542,6 +788,12 @@
       discoveryProducts = [];
     }
     discoveryProducts.push(...(suggestions.pending_products || []));
+    for (const row of productSources.keys()) {
+      if (discoveryProducts.some((product) => (product.rows || [product.row]).includes(row))) continue;
+      const line = job.line_import.lines.find((entry) => entry.row === row);
+      if (line) discoveryProducts.push({row, rows: [row], label: line.description, sheets: [], outputs: [],
+        reason: "Review the saved individual costing source."});
+    }
     showPendingDiscovery(coordinates.worksheets);
     advanced.open = true;
     status.textContent = suggestions.calculators.length
@@ -554,15 +806,16 @@
   steps.append(action("Suggest calculator mappings", suggestMappings));
   const autoFill = action("Fill RFQ values with Codex", async () => {
     const path = mappingPath();
+    await ensureSelectedJob();
+    await loadProductSources();
     if (!mapping?.version) {
       const saved = await api(path);
-      if (!saved.version) {
+      if (!saved.version && !productSources.size) {
         await suggestMappings();
         return;
       }
       mapping = saved;
     }
-    await ensureSelectedJob();
     await submitReview();
     status.textContent = "Codex is reading the RFQ and preparing costing suggestions…";
     const proposed = await postJson(`${requireJob()}/codex-extraction`, requestData());
@@ -587,6 +840,11 @@
     review = await postJson(`${requireJob()}/questionnaire`, {
       ...requestData(), ...(answers ? {answers, base_version: review.version, context: review.context} : {}),
     });
+    if (answers === undefined && review.version === 0 && review.rows.some((row) => row.status === "ready_for_review")) {
+      review = await postJson(`${requireJob()}/questionnaire`, {
+        ...requestData(), answers: review.answers, base_version: review.version, context: review.context,
+      });
+    }
     output.replaceChildren();
     continueDownload.disabled = true;
     renderQuestions();
@@ -658,12 +916,12 @@
     const selection = source.confirmed.find((entry) => entry.question.id === "mapping");
     if (!selection) return [];
     const matching = review.rows.filter((target) => {
-      if (target.line.row === source.line.row || !sameItem(source.line, target.line)) return false;
+      if (target.line.row === source.line.row || target.product_source?.selection || !sameItem(source.line, target.line)) return false;
       const selected = target.confirmed.find((entry) => entry.question.id === "mapping");
       return !selected || selected.value === selection.value;
     });
     return source.confirmed.flatMap((entry) => {
-      if (entry.question.id === "quantity") return [];
+      if (entry.question.id === "quantity" || entry.source) return [];
       const rows = matching.filter((target) =>
         !target.confirmed.some((answer) => answer.question.id === entry.question.id)).map((target) => target.line.row);
       if (!rows.length) return [];
@@ -675,6 +933,11 @@
     const line = row.line;
     const panel = element("details", undefined, "costing-details");
     panel.append(element("summary", `Row ${line.row} · ${line.description || "Missing description"} · ${row.pending.length ? "Needs answers" : "Ready"}`));
+    if (row.product_source?.selection) {
+      const source = row.product_source;
+      panel.append(element("p", source.selection.kind === "calculator" ? `Individual calculator: ${source.calculator.label} · ${source.workbook.filename}`
+        : `Confirmed individual unit cost: ${source.cost} ${source.selection.unit}`));
+    }
     const copies = matchingAnswerCopies(row);
     if (copies.length) {
       const count = new Set(copies.flatMap((entry) => entry.rows)).size;
@@ -688,6 +951,7 @@
       group.append(element("span", `${confirmed.question.prompt} ${confirmed.decision}: ${confirmed.question.id === "mapping" ?
         confirmed.question.proposed.find(([key]) => key === confirmed.value)?.[1] || confirmed.value : confirmed.value}`),
       ...(confirmed.note ? [element("small", confirmed.note)] : []),
+      ...(confirmed.source ? [element("small", `${confirmed.source.filename} · ${confirmed.source.sheet}!${confirmed.source.cell}`)] : []),
       action("Change answer", async () => {
         await submitReview(review.answers.map((entry) => {
           if (entry.question !== confirmed.question.id && confirmed.question.id !== "mapping") return entry;
@@ -715,6 +979,7 @@
       if (sourceEvidence) group.append(element("small", `RFQ value: ${sourceEvidence}`));
       const matching = review.rows.filter((entry) =>
         (question.id !== "quantity" || entry.line.row === line.row) && sameItem(line, entry.line) &&
+        JSON.stringify(entry.product_source?.selection || null) === JSON.stringify(row.product_source?.selection || null) &&
         entry.pending.some((pending) => pending.id === question.id && pending.unit === question.unit &&
           JSON.stringify(pending.proposed) === JSON.stringify(question.proposed))).map((entry) => entry.line.row);
       const scope = selectField("Apply answer to", [["row", "This row"],
@@ -732,6 +997,38 @@
         if (answer.choice === "enter") Object.assign(answer, {value: value.input.value.trim(), unit: question.unit});
         await submitReview([...review.answers, answer]);
       }));
+      if (question.choices.includes("enter") && question.id !== "quantity" && row.product_source?.supplements.length) {
+        const supplement = element("details", undefined, "costing-details");
+        supplement.append(element("summary", "Use supplementary data"));
+        const file = selectField("Supplementary source", row.product_source.supplements.map((item) => [item.upload_id, item.filename]));
+        const sheetControl = selectField("Supplementary sheet", []);
+        const address = field("Supplementary cell");
+        function sheets() {
+          const item = row.product_source.supplements.find((entry) => entry.upload_id === file.select.value);
+          updateOptions(sheetControl.select, "Choose worksheet", item.sheets.map((name) => ({key: name, label: name})));
+          if (item.sheets.length === 1) sheetControl.select.value = item.sheets[0];
+        }
+        file.select.addEventListener("change", sheets);
+        sheets();
+        const supplementControls = element("div", undefined, "form-grid");
+        supplementControls.append(file.group, sheetControl.group, address.group, action("Find supplementary value", async () => {
+          const cell = address.input.value.trim().toUpperCase();
+          if (!sheetControl.select.value || !cell) throw new Error("Choose a worksheet and cell.");
+          const cellSource = {upload_id: file.select.value, sheet: sheetControl.select.value, cell};
+          const match = await postJson(`${sourcesPath()}/supplement-value`, {row: line.row, source: cellSource});
+          value.input.value = match.value;
+          decision.select.value = "enter";
+          toggle();
+          results.replaceChildren(element("p", `${match.value} ${question.unit} · ${match.sheet}!${match.cell}`),
+            action("Use this supplementary value", async () => {
+              await submitReview([...review.answers, {question: question.id, rows: [line.row], choice: "enter",
+                value: match.value, unit: question.unit, source: cellSource}]);
+            }));
+        }));
+        const results = element("div");
+        supplement.append(supplementControls, results);
+        group.append(supplement);
+      }
       panel.append(group);
     }
     return panel;

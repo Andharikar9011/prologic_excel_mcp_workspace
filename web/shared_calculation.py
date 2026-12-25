@@ -22,6 +22,7 @@ from .calculator_mappings import load_calculator_set
 from .catalogs import catalog_action
 from .costing_questions import ensure_question_reviews
 from .mappings import template
+from .product_cost_sources import load_product_sources, review_context
 from .rfq_analysis import rfq_source
 from .rfq_jobs import ensure_jobs, job_record
 from .rfq_lines import group_approved_lines
@@ -30,7 +31,7 @@ from .workbook_values import bounds_for
 
 class SharedCalculation(Record):
     template_id: RecordId
-    mapping_version: int = Field(ge=1)
+    mapping_version: int = Field(ge=0)
     context: str = Field(pattern=r"^[a-f0-9]{64}$")
     version: int = Field(ge=1)
     approved: bool
@@ -117,7 +118,8 @@ def approved_review(request, connection, data, mapping):
     imported = connection.execute("SELECT payload FROM rfq_job_lines WHERE job_id = ?", (job_id,)).fetchone()
     if imported is None or source["sha256"] != job["source_sha256"]:
         raise ValueError("Review the current RFQ lines first.")
-    context = sha256(json.dumps([job_id, imported["payload"], mapping], sort_keys=True).encode()).hexdigest()
+    sources = load_product_sources(request, connection, job_id, data.template_id)
+    context = review_context(job_id, imported["payload"], mapping, sources)
     saved = connection.execute("""
         SELECT version, payload FROM costing_question_reviews WHERE job_id = ? AND context = ?
         ORDER BY version DESC LIMIT 1
@@ -196,7 +198,17 @@ async def calculate_shared_workbook(request):
             components = []
             for component in group["configuration"]["components"]:
                 config = {key: value for key, value in component.items() if key != "count"}
-                result = component_result(registry, source, digest, config)
+                if "fixed_cost" in component:
+                    fixed = component["fixed_cost"]
+                    result = {"status": "completed", "unit_cost": fixed,
+                              "output": {**component["outputs"][0], "value": fixed, "formula": None}}
+                elif "workbook" in component:
+                    alternate, alternate_digest = template(request, component["workbook"]["template_id"])
+                    if alternate_digest != component["workbook"]["sha256"]:
+                        raise ValueError("Review the current individual workbook revision.")
+                    result = component_result(registry, alternate, alternate_digest, config)
+                else:
+                    result = component_result(registry, source, digest, config)
                 components.append({**result, "calculator_id": component["calculator_id"], "count": component["count"]})
             if all(entry["status"] == "completed" for entry in components):
                 unit_cost = sum(Decimal(entry["unit_cost"]) * entry["count"] for entry in components)

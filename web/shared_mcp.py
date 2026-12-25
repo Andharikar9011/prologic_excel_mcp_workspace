@@ -85,6 +85,10 @@ def register_shared_costing_tools(mcp):
             message += f'\n{line["sheet"]}!{line["row"]} {line["description"]} · quantity {row["quantity"]}'
             for component in row["components"]:
                 message += f'\n  {component["count"]} × {component["calculator_id"]}'
+                if "fixed_cost" in component:
+                    message += f' · {component["fixed_cost"]} {component["outputs"][0]["unit"]} per unit'
+                if component.get("workbook"):
+                    message += f' · {component["workbook"]["filename"]}'
                 for item in component["inputs"]:
                     field = item["field"]
                     message += f' · {field["sheet"]}!{field["cell"]} {item["decision"]} {item["value"]} {field["unit"]}'

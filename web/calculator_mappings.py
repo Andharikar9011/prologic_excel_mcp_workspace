@@ -97,6 +97,8 @@ def ensure_schema(connection):
 
 def load_calculator_set(request, template_id, version=None):
     _, digest = template(request, template_id)
+    if version == 0:
+        return {"template_id": template_id, "template_sha256": digest, "version": 0, "calculators": [], "products": []}
     with request.app.state.registry.connect() as connection:
         ensure_schema(connection)
         row = connection.execute("""
