@@ -12,6 +12,14 @@
   const approvalArea = element("div");
   const output = element("div");
   const steps = element("div", undefined, "form-grid");
+  const workflowPlan = element("details", undefined, "costing-details");
+  const workflowDraft = element("div");
+  const workflowRun = element("div", undefined, "costing-details");
+  workflowRun.dataset.costingStage = "3";
+  workflowRun.hidden = true;
+  const workflowCalculator = selectField("Costing workbook to configure", []);
+  const workflowCalculatorEditor = element("div");
+  workflowPlan.dataset.costingStage = "2";
   const advanced = element("details", undefined, "costing-details");
   const advancedButtons = element("div", undefined, "form-grid");
   const pendingDiscovery = element("div");
@@ -23,7 +31,7 @@
   for (const node of [steps, advanced, otherProductSources]) node.dataset.costingStage = "2";
   for (const node of [approvalControls, reviewArea, approvalArea]) node.dataset.costingStage = "3";
   output.dataset.costingStage = "4";
-  root.append(setup, ranges, savedJobs, steps, approvalControls, status, advanced, otherProductSources, reviewArea, approvalArea, output);
+  root.append(setup, ranges, savedJobs, steps, approvalControls, status, advanced, otherProductSources, workflowPlan, workflowRun, reviewArea, approvalArea, output);
   let job;
   let mapping;
   let review;
@@ -146,6 +154,18 @@
       unit.input.value ? `Unit ${unit.input.value.toUpperCase()}` : "", notice].filter(Boolean).join(" · ");
   }
 
+  function applyImportLayout(layout) {
+    first.input.value = layout.first_row ?? "";
+    last.input.value = layout.last_row ?? "";
+    description.input.value = layout.description ?? "";
+    quantity.input.value = layout.quantity ?? "";
+    unit.input.value = layout.unit ?? "";
+    headings.input.value = layout.heading_rows.join(", ");
+    dimensions.input.value = Object.entries(layout.dimensions).map(([name, column]) => `${name}=${column}`).join(", ");
+    importSettings.hidden = false;
+    showLayoutSummary(layout.notice ?? "");
+  }
+
   async function loadImportLayout() {
     const selected = sheet.select.value;
     clearImportLayout(selected ? "Detecting rows and columns…" : undefined);
@@ -155,15 +175,7 @@
       const params = new URLSearchParams({sheet: selected});
       const { layout } = await api(`/api/analysis/rfqs/${encodeURIComponent(source.select.value)}/worksheets?${params}`);
       if (request !== layoutRequest) return;
-      first.input.value = layout.first_row ?? "";
-      last.input.value = layout.last_row ?? "";
-      description.input.value = layout.description ?? "";
-      quantity.input.value = layout.quantity ?? "";
-      unit.input.value = layout.unit ?? "";
-      headings.input.value = layout.heading_rows.join(", ");
-      dimensions.input.value = Object.entries(layout.dimensions).map(([name, column]) => `${name}=${column}`).join(", ");
-      importSettings.hidden = false;
-      showLayoutSummary(layout.notice ?? "");
+      applyImportLayout(layout);
       importSettings.open = importButton.disabled;
     } catch (error) {
       if (request !== layoutRequest) return;
@@ -191,7 +203,71 @@
     return [input, button];
   }
 
+  const extraWorkbooks = [];
+  const workbookList = element("div");
+  const workbookRole = selectField("Workbook role", [
+    ["costing", "Costing workbook"], ["supplement", "Supplementary workbook"], ["destination", "Destination workbook"],
+  ]);
+  const instructions = element("textarea");
+  instructions.rows = 5;
+  instructions.maxLength = 30000;
+  const instructionsLabel = element("label", "Workbook instructions");
+  instructionsLabel.append(instructions);
+  let instructionsSource = "";
+
+  function refreshWorkbook(entry, data) {
+    updateOptions(entry.control.select, "Choose workbook", data.uploads.filter((file) =>
+      file.kind === entry.kind).map(mappingFileOption));
+  }
+
+  function addWorkbook(role, saved = {}) {
+    const name = workbookRole.select.querySelector(`option[value="${role}"]`).textContent;
+    const group = element("div", undefined, "form-grid subsection");
+    const label = field("Workbook label", "text", saved.label || name);
+    label.input.maxLength = 200;
+    const control = selectField(name, []);
+    const kind = role === "supplement" ? "supplement" : "template";
+    const entry = {role, kind, control, label};
+    extraWorkbooks.push(entry);
+    refreshWorkbook(entry, window.costingWorkspace || {uploads: []});
+    if (saved.upload_id && ![...control.select.options].some((option) => option.value === saved.upload_id)) {
+      control.select.add(new Option("Unavailable workbook — replace or remove", saved.upload_id));
+    }
+    control.select.value = saved.upload_id || "";
+    group.append(label.group, control.group, ...uploadControl(`Upload ${name.toLowerCase()}`, kind, control.select),
+      action("Remove workbook", () => {
+        extraWorkbooks.splice(extraWorkbooks.indexOf(entry), 1);
+        group.remove();
+      }));
+    workbookList.append(group);
+  }
+
+  function workbookSetup() {
+    return {
+      primary_workbook_id: template.select.value || null,
+      workbooks: extraWorkbooks.map(({role, control, label}) => ({
+        role, upload_id: control.select.value, label: label.input.value,
+      })),
+      instructions: instructions.value,
+      instructions_source: instructionsSource,
+    };
+  }
+
+  function restoreWorkbookSetup(saved) {
+    if (!saved) return;
+    template.select.value = saved.primary_workbook_id || "";
+    mapping = null;
+    editor.replaceChildren();
+    addDiscoveredCalculators = null;
+    extraWorkbooks.length = 0;
+    workbookList.replaceChildren();
+    for (const workbook of saved.workbooks) addWorkbook(workbook.role, workbook);
+    instructions.value = saved.instructions;
+    instructionsSource = saved.instructions_source;
+  }
+
   function populateFiles(data) {
+    for (const entry of extraWorkbooks) refreshWorkbook(entry, data);
     for (const [control, kind, label] of [[source, "rfq", "Choose RFQ"], [template, "template", "Choose workbook"]]) {
       const previous = control.select.value;
       updateOptions(control.select, label, data.uploads.filter((file) =>
@@ -209,6 +285,7 @@
   }
 
   function resetReview() {
+    workflowRun.hidden = true;
     review = null;
     reviewArea.replaceChildren();
     approvalArea.replaceChildren();
@@ -229,6 +306,17 @@
   async function showJob(saved) {
     if (!saved.line_import) throw new Error("This job has no imported spreadsheet lines.");
     job = saved;
+    restoreWorkbookSetup(saved.workbook_setup);
+    const rfq = window.costingWorkspace?.uploads.find((item) => item.upload_id === saved.rfq_id);
+    if (rfq) {
+      source.select.value = rfq.upload_id;
+      sheetRequest++;
+      layoutRequest++;
+      updateOptions(sheet.select, "Choose a worksheet", rfq.sheets.map((name) => ({key: name, label: name})));
+      sheet.select.value = saved.line_import.layout.sheet;
+      sheet.select.disabled = false;
+      applyImportLayout(saved.line_import.layout);
+    }
     productSources = new Map();
     resetReview();
     discoveryProducts = [];
@@ -246,8 +334,14 @@
       }
     }
     renderOtherProductSources();
+    const run = await refreshWorkflowDraft();
     status.textContent = `${saved.line_import.filename} · ${saved.line_import.lines.length} imported rows`;
-    setCostingStep(2, steps, approvalControls);
+    if (run?.status === "completed" || (run && !continueDownload.disabled)) {
+      setCostingStep(4, steps, approvalControls);
+      if (run.status !== "completed") selectCostingView(3);
+    } else {
+      setCostingStep(["paused", "failed", "running"].includes(run?.status) ? 3 : 2, steps, approvalControls);
+    }
   }
 
   for (const [control, label, kind] of [
@@ -256,8 +350,52 @@
   ]) {
     const card = element("div", undefined, "shared-file-card");
     card.append(control.group, ...uploadControl(label, kind, control.select));
+    if (kind === "template") {
+      card.append(workbookList, workbookRole.group, action("Add workbook", () => addWorkbook(workbookRole.select.value)));
+    }
     setup.append(card);
   }
+  const promptCard = element("div", undefined, "shared-import-card");
+  promptCard.dataset.costingStage = "1";
+  const promptFile = element("input");
+  promptFile.type = "file";
+  promptFile.accept = ".txt,.md";
+  const promptFileLabel = element("label", "Upload workbook instructions");
+  promptFileLabel.append(promptFile);
+  promptFile.addEventListener("change", async () => {
+    const file = promptFile.files[0];
+    if (!file) return;
+    try {
+      const content = await file.text();
+      if (!/\.(txt|md)$/i.test(file.name) || content.length > instructions.maxLength || content.includes("\0")) {
+        throw new Error("Choose a plain-text instruction file with up to 30,000 characters.");
+      }
+      instructions.value = content;
+      instructionsSource = file.name;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      promptFile.value = "";
+    }
+  });
+  const templateKey = "shared-costing-workbook-instructions-template";
+  promptCard.append(instructionsLabel, promptFileLabel,
+    action("Use saved instructions template", () => {
+      const saved = localStorage.getItem(templateKey);
+      if (!saved) throw new Error("Save an instructions template first.");
+      instructions.value = saved;
+      instructionsSource = "Saved browser template";
+    }),
+    action("Save instructions as template", () => {
+      if (!instructions.value.trim()) throw new Error("Enter workbook instructions first.");
+      localStorage.setItem(templateKey, instructions.value);
+      status.textContent = "Saved instructions template in this browser.";
+    }),
+    action("Save workbook setup", async () => {
+      await postJson(`${requireJob()}/workbook-setup`, workbookSetup());
+      status.textContent = "Workbook setup saved.";
+    }));
+  setup.after(promptCard);
   savedJobs.append(jobs.group, action("Open spreadsheet job", async () => {
     if (!jobs.select.value) throw new Error("Choose a saved spreadsheet costing job.");
     await showJob(await api(`/api/rfq-jobs/${jobs.select.value}`));
@@ -279,7 +417,7 @@
     if (!source.select.value) throw new Error("Choose a spreadsheet RFQ.");
     if (!sheet.select.value) throw new Error("Choose the RFQ worksheet that contains the items.");
     await showJob(await postJson("/api/rfq-jobs/from-spreadsheet", {
-      rfq_id: source.select.value, layout: importLayout(),
+      rfq_id: source.select.value, layout: importLayout(), workbook_setup: workbookSetup(),
     }));
     await refreshJobs();
   }
@@ -303,6 +441,8 @@
     const currentJob = job && (!source.select.value ||
       (job.rfq_id === source.select.value && sameImportLayout(importLayout(), job.line_import.layout)));
     if (currentJob) {
+      await postJson(`${requireJob()}/workbook-setup`, workbookSetup());
+      await refreshWorkflowDraft();
       if (costingMain.dataset.costingFlow !== "shared") setCostingStep(2, steps, approvalControls);
       status.textContent = `${job.line_import.filename} · ${job.line_import.lines.length} imported rows`;
     } else {
@@ -802,6 +942,175 @@
         ? "Some products need a costing sheet or output. Open their cards below."
         : "No new mappings were verified. Review the workbook or add a calculator manually.";
   }
+
+  function showWorkflowDownloads(run, draft) {
+    const completed = new Set(run.completed_steps);
+    const exports = draft.plan.steps.filter((step) => completed.has(step.id) && step.operation.kind === "export"
+      && (run.status === "completed" || step.operation.allow_partial));
+    if (run.status !== "completed" && !exports.length) {
+      output.replaceChildren();
+      continueDownload.disabled = true;
+      return false;
+    }
+    const base = `${requireJob()}/workbook-plan/run/${run.revision}`;
+    const books = new Map(draft.plan.workbooks.map((workbook) => [workbook.id, workbook.label]));
+    const links = element("div", undefined, "form-grid");
+    for (const step of exports) {
+      const link = element("a", `Download ${books.get(step.operation.workbook_id)} · ${step.title}`, "download-link");
+      link.href = `${base}/export/${encodeURIComponent(step.id)}`;
+      links.append(link);
+    }
+    const audit = element("a", "Download workflow audit", "download-link");
+    audit.href = `${base}/audit`;
+    links.append(audit);
+    const message = run.status !== "completed"
+      ? `Partial deliverables · ${run.status} · ${completed.size} of ${draft.plan.steps.length} steps completed`
+      : exports.length ? "Approved workbook deliverables" : "This plan has no workbook export step.";
+    output.replaceChildren(element("h3", "Workflow downloads"), element("p", message), links);
+    continueDownload.disabled = false;
+    return true;
+  }
+
+  function updateWorkflowRun(run, draft) {
+    workflowRun.replaceChildren(showWorkflowRun(run, draft));
+    if (showWorkflowDownloads(run, draft)) {
+      setCostingStep(4, steps, approvalControls);
+      if (run.status !== "completed") selectCostingView(3);
+    }
+    status.textContent = run.status === "paused" ? "Workflow paused at a checkpoint."
+      : run.status === "completed" ? "Workflow calculation completed." : `Workflow ${run.status}.`;
+  }
+
+  function showWorkflowRun(run, draft) {
+    const panel = element("div");
+    const labels = new Map(draft.plan.workbooks.map((workbook) => [workbook.id, workbook.label]));
+    panel.append(element("h3", "Workflow run"), element("p",
+      `${run.status} · ${run.completed_steps.length} of ${draft.plan.steps.length} steps completed`));
+    const active = draft.plan.steps.find((step) => step.id === run.current_step);
+    if (active) panel.append(element("p", active.title));
+    if (run.checkpoint) panel.append(element("p", run.checkpoint.prompt));
+    if (run.error) panel.append(element("p", run.error, "error"));
+    const evidence = element("ul");
+    for (const transfer of run.transfers) {
+      const describe = (cell) => `${labels.get(cell.workbook_id)} · ${cell.sheet}!${cell.cell}`;
+      evidence.append(element("li", `${describe(transfer.source)} → ${describe(transfer.destination)} · ${transfer.value}`));
+    }
+    for (const output of run.outputs) {
+      evidence.append(element("li", `${labels.get(output.workbook_id)} · ${output.sheet}!${output.cell} · ${output.value}`));
+    }
+    if (evidence.childElementCount) panel.append(evidence);
+    async function continueRun(actionType, note = "", values = {}) {
+      const result = await postJson(`${requireJob()}/workbook-plan/continue`, {
+        revision: run.revision, step_id: run.current_step, action: actionType, note, values,
+      });
+      updateWorkflowRun(result, draft);
+    }
+    if (run.status === "paused") {
+      const requests = run.requested_inputs || [];
+      if (run.checkpoint.kind === "missing_input" && !requests.length) {
+        panel.append(element("p", "Resolve the missing input in the workbook setup or calculator mapping, then generate a new plan."));
+      } else {
+        const controls = element("div", undefined, "form-grid");
+        const fields = requests.map((request) => {
+          const control = field(`${labels.get(request.workbook_id)} · ${request.sheet}!${request.cell} (${request.unit})`);
+          control.input.inputMode = "decimal";
+          controls.append(control.group);
+          return [request.key, control.input];
+        });
+        const note = field(run.checkpoint.kind === "resolve_ambiguity" ? "Approved decision" : "Decision note (optional)");
+        note.input.maxLength = 2000;
+        controls.append(note.group, action("Confirm and resume workflow", async () => {
+          if (fields.some(([, input]) => !input.value.trim())) throw new Error("Enter all requested workbook inputs.");
+          await continueRun("resume", note.input.value, Object.fromEntries(fields.map(([key, input]) => [key, input.value.trim()])));
+        }));
+        panel.append(controls);
+      }
+    } else if (["failed", "running"].includes(run.status) && run.current_step) {
+      panel.append(action("Retry workflow step", () => continueRun("retry")));
+    }
+    return panel;
+  }
+
+  function renderWorkflowDraft(draft, stale = false) {
+    workflowDraft.replaceChildren();
+    workflowRun.replaceChildren();
+    workflowRun.hidden = true;
+    if (!draft) return;
+    if (!stale && draft.revision) {
+      workflowRun.hidden = false;
+      workflowRun.append(element("h3", "Approve workflow plan"),
+        element("p", `Revision ${draft.revision.slice(0, 12)} · ${draft.plan.steps.length} steps`),
+        action("Approve and run workbook plan", async () => {
+          status.textContent = "Running the approved workflow…";
+          const result = await postJson(`${requireJob()}/workbook-plan/run`, {revision: draft.revision});
+          updateWorkflowRun(result, draft);
+        }));
+    }
+    const labels = new Map(draft.plan.workbooks.map((workbook) => [workbook.id, workbook.label]));
+    const location = (cell, id = cell.workbook_id) => `${labels.get(id)} · ${cell.sheet}!${cell.cell}`;
+    const operations = element("ul");
+    for (const step of draft.plan.steps) {
+      const op = step.operation;
+      const cells = op.kind === "transfer" ? `${location(op.source)} → ${location(op.destination)}`
+        : op.kind === "resolve_reference" ? `${labels.get(op.workbook_id)} ← ${labels.get(op.reference_workbook_id)} · ${op.reference}`
+        : (op.cells || op.inputs || op.outputs || []).map((cell) => location(cell, cell.workbook_id || op.workbook_id)).join(", ")
+          || labels.get(op.workbook_id);
+      const entry = element("li");
+      entry.append(element("strong", step.title), element("p", `${op.kind} · ${cells}`));
+      if (step.depends_on.length) entry.append(element("p", "After " + step.depends_on.map((id) =>
+        draft.plan.steps.find((candidate) => candidate.id === id)?.title || id).join(", ")));
+      if (step.checkpoint_before) entry.append(element("p", `Pause before this step · ${step.checkpoint_before.prompt}`));
+      operations.append(entry);
+    }
+    workflowDraft.append(element("p", stale ? "Draft is outdated. Generate a new plan." : "Draft ready for review."), operations);
+    for (const issue of draft.issues) workflowDraft.append(element("p", issue));
+    for (const item of draft.assignments) {
+      const card = element("details", undefined, "costing-details");
+      card.append(element("summary", `Row ${item.row} · ${item.description} · ${labels.get(item.workbook_id)} · ${item.calculator}`));
+      for (const question of item.questions) card.append(element("p",
+        `${question.label} · ${question.sheet}!${question.cell} · ${question.value === null ? "Needs input" : question.value + " " + question.unit + " · RFQ “" + question.quote + "”"}`));
+      workflowDraft.append(card);
+    }
+    workflowPlan.open = true;
+  }
+
+  async function refreshWorkflowDraft() {
+    const choices = extraWorkbooks.filter((item) => item.role === "costing" && item.control.select.value)
+      .map((item) => ({key: item.control.select.value, label: item.label.input.value}));
+    updateOptions(workflowCalculator.select, "Choose additional costing workbook", choices);
+    workflowCalculatorEditor.replaceChildren();
+    workflowDraft.replaceChildren();
+    if (job) {
+      const {draft, stale} = await api(`${requireJob()}/workbook-plan`);
+      renderWorkflowDraft(draft, stale);
+      if (draft?.revision && !stale) {
+        const run = await api(`${requireJob()}/workbook-plan/run/${draft.revision}`);
+        if (run.status) {
+          workflowRun.replaceChildren(showWorkflowRun(run, draft));
+          showWorkflowDownloads(run, draft);
+          return run;
+        }
+      }
+    }
+  }
+
+  workflowPlan.append(element("summary", "Workflow plan"),
+    workflowCalculator.group, action("Configure workbook calculators", async () => {
+      const id = workflowCalculator.select.value;
+      if (!id) throw new Error("Choose an additional costing workbook.");
+      const [saved, coordinates] = await Promise.all([api(`/api/templates/${id}/calculators`), readWorkbookCoordinates(id)]);
+      mappingForm(coordinates.worksheets, [], [], {
+        mapping: saved, editor: workflowCalculatorEditor,
+        onSave: () => { if (workflowDraft.childElementCount) workflowDraft.prepend(element("p", "Calculator mappings changed. Generate a new plan.")); },
+      });
+    }), workflowCalculatorEditor, action("Generate workflow plan with Codex", async () => {
+      const path = requireJob();
+      await postJson(`${path}/workbook-setup`, workbookSetup());
+      status.textContent = "Codex is preparing the workflow plan…";
+      const draft = await postJson(`${path}/workbook-plan`, {});
+      renderWorkflowDraft(draft);
+      status.textContent = "Workflow draft saved.";
+    }), workflowDraft);
 
   steps.append(action("Suggest calculator mappings", suggestMappings));
   const autoFill = action("Fill RFQ values with Codex", async () => {

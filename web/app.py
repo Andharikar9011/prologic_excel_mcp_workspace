@@ -38,7 +38,10 @@ from .shared_codex import extract_shared_costing
 from .shared_export import download_shared_workbook, shared_workbook_status
 from .shared_calculation import calculate_shared_workbook
 from .costing_questions import review_costing_questions
-from .rfq_jobs import assign_workflow, create_job, create_spreadsheet_job, import_job_lines, list_jobs, load_job
+from .workflow_export import download_workflow_workbook, workflow_audit
+from .workflow_execution import continue_workbook_plan, get_workbook_run, run_workbook_plan
+from .workflow_plans import get_workbook_plan, propose_workbook_plan
+from .rfq_jobs import assign_workflow, create_job, create_spreadsheet_job, import_job_lines, list_jobs, load_job, save_workbook_setup
 from .rfq_analysis import get_evidence, get_extraction, get_mapping, list_extractions, list_mappings, save_extraction, save_mapping, save_mapping_batch, workbook_coordinates, rfq_worksheets
 from .rfq_edits import download_rfq, save_rfq_edits
 from .runs import approve_run, preview_run, run_status
@@ -157,6 +160,14 @@ def create_app(registry: SourceRegistry | None = None) -> Starlette:
         Route("/api/rfq-jobs", create_job, methods=["POST"]),
         Route("/api/rfq-jobs/from-spreadsheet", create_spreadsheet_job, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}", load_job),
+        Route("/api/rfq-jobs/{job_id}/workbook-plan", get_workbook_plan),
+        Route("/api/rfq-jobs/{job_id}/workbook-plan/run", run_workbook_plan, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/workbook-plan/continue", continue_workbook_plan, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/workbook-plan/run/{revision}", get_workbook_run),
+        Route("/api/rfq-jobs/{job_id}/workbook-plan/run/{revision}/audit", workflow_audit),
+        Route("/api/rfq-jobs/{job_id}/workbook-plan/run/{revision}/export/{step_id}", download_workflow_workbook),
+        Route("/api/rfq-jobs/{job_id}/workbook-plan", propose_workbook_plan, methods=["POST"]),
+        Route("/api/rfq-jobs/{job_id}/workbook-setup", save_workbook_setup, methods=["POST"]),
         Route("/api/rfq-jobs/{job_id}/shared-calculation/{result_id}", shared_workbook_status),
         Route("/api/rfq-jobs/{job_id}/shared-calculation/{result_id}/download", download_shared_workbook),
         Route("/api/rfq-jobs/{job_id}/shared-calculation", calculate_shared_workbook, methods=["POST"]),

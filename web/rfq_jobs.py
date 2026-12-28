@@ -4,10 +4,12 @@ from datetime import datetime, timezone
 import json
 from uuid import uuid4
 
+from typing import Literal
+
 from pydantic import Field
 from starlette.responses import JSONResponse
 
-from rfq_analysis.contracts import Evidence, Extraction, Record, RecordId
+from rfq_analysis.contracts import Evidence, Extraction, Label, Record, RecordId
 
 from .catalogs import catalog_action
 from .graphs import Graph, build_plan, get_graph
@@ -25,8 +27,59 @@ class Assignment(Record):
     revision: int = Field(ge=1)
 
 
+class JobWorkbook(Record):
+    upload_id: RecordId
+    label: Label
+    role: Literal["costing", "supplement", "destination"]
+
+
+class WorkbookSetup(Record):
+    workbooks: list[JobWorkbook] = Field(default_factory=list, max_length=49)
+    primary_workbook_id: RecordId | None = None
+    instructions: str = Field(default="", max_length=30000)
+    instructions_source: str = Field(default="", max_length=200)
+
+
+def checked_workbook_setup(request, setup):
+    ids = [item.upload_id for item in setup.workbooks]
+    if setup.primary_workbook_id:
+        ids.append(setup.primary_workbook_id)
+        template(request, setup.primary_workbook_id)
+    if len(ids) != len(set(ids)):
+        raise ValueError("Add each workbook once.")
+    if sum(item.role == "destination" for item in setup.workbooks) > 1:
+        raise ValueError("Choose one destination workbook.")
+    for item in setup.workbooks:
+        request.app.state.uploads.get(item.upload_id, "supplement" if item.role == "supplement" else "template")
+    return setup.model_dump(mode="json")
+
+
+async def save_workbook_setup(request):
+    def save(setup):
+        payload = checked_workbook_setup(request, setup)
+        job_id = request.path_params["job_id"]
+        with request.app.state.registry.connect() as connection:
+            ensure_jobs(connection)
+            job_record(connection, job_id)
+            if not connection.execute("SELECT 1 FROM rfq_job_lines WHERE job_id = ?", (job_id,)).fetchone():
+                raise ValueError("Import spreadsheet RFQ lines first.")
+            connection.execute("""
+                INSERT INTO rfq_job_workbook_setup VALUES (?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET payload = excluded.payload
+            """, (job_id, json.dumps(payload)))
+        return payload
+
+    return await catalog_action(request, WorkbookSetup, save)
+
+
 def ensure_jobs(connection):
     ensure_extractions(connection)
+    connection.execute("""
+        CREATE TABLE IF NOT EXISTS rfq_job_workbook_setup (
+            job_id TEXT PRIMARY KEY REFERENCES rfq_jobs,
+            payload TEXT NOT NULL
+        )
+    """)
     connection.execute("""
         CREATE TABLE IF NOT EXISTS rfq_job_lines (
             job_id TEXT PRIMARY KEY REFERENCES rfq_jobs,
@@ -101,7 +154,11 @@ def job_details(connection, row):
     saved_lines = connection.execute(
         "SELECT payload FROM rfq_job_lines WHERE job_id = ?", (row["job_id"],)
     ).fetchone()
-    return {"line_import": json.loads(saved_lines["payload"]) if saved_lines else None,
+    setup = connection.execute(
+        "SELECT payload FROM rfq_job_workbook_setup WHERE job_id = ?", (row["job_id"],)
+    ).fetchone()
+    return {"workbook_setup": json.loads(setup["payload"]) if setup else None,
+            "line_import": json.loads(saved_lines["payload"]) if saved_lines else None,
             **{key: row[key] for key in row.keys() if key != "payload"}, "items": products, "status": status}
 
 
@@ -247,10 +304,12 @@ async def import_job_lines(request):
 class SpreadsheetJob(Record):
     rfq_id: RecordId
     layout: LineLayout
+    workbook_setup: WorkbookSetup | None = None
 
 
 async def create_spreadsheet_job(request):
     def save(data):
+        setup = checked_workbook_setup(request, data.workbook_setup) if data.workbook_setup else None
         source, path = rfq_source(request, data.rfq_id)
         lines = read_lines(path, data.layout)
         first = next((line for line in lines if line["description"] and line["status"] != "heading"), None)
@@ -273,6 +332,8 @@ async def create_spreadsheet_job(request):
                                (job_id, extraction["extraction_id"], datetime.now(timezone.utc).isoformat()))
             connection.execute("INSERT INTO rfq_job_lines (job_id, payload) VALUES (?, ?)",
                                (job_id, json.dumps(imported, ensure_ascii=False)))
-            return {"job_id": job_id, "rfq_id": data.rfq_id, "line_import": imported}
+            if setup is not None:
+                connection.execute("INSERT INTO rfq_job_workbook_setup VALUES (?, ?)", (job_id, json.dumps(setup)))
+            return {"job_id": job_id, "rfq_id": data.rfq_id, "line_import": imported, "workbook_setup": setup}
 
     return await catalog_action(request, SpreadsheetJob, save, 201)

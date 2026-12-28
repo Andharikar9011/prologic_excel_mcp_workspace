@@ -37,7 +37,7 @@ class SharedCalculation(Record):
     approved: bool
 
 
-def verify_dependencies(book, output, *, include_blank=False):
+def verify_dependencies(book, output, *, include_blank=False, resolved_external=()):
     """Reject external or unresolved references on the selected output path."""
     pending = [(output["sheet"], output["cell"].upper())]
     seen = set()
@@ -49,7 +49,7 @@ def verify_dependencies(book, output, *, include_blank=False):
         cell = book[sheet][address]
         if cell.data_type == "e":
             raise ValueError(f"Resolve the Excel error at {sheet}!{address}.")
-        if cell.data_type != "f":
+        if cell.data_type != "f" or (sheet, address) in resolved_external:
             continue
         try:
             tokens = Tokenizer(cell.value).items

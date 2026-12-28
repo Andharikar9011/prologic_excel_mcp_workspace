@@ -288,3 +288,87 @@ assert book["Calculator"]["B1"].value == "=A1*10"
   await flow.getByRole("button", {name: "Review costing questions"}).click();
   await expect(flow.getByText("3 rows ready · 0 rows need answers")).toBeVisible();
 });
+
+test("saved spreadsheet job restores multiple workbooks and edited instructions", async ({page}) => {
+  await page.goto("/#ai-analysis");
+  const flow = page.locator("#shared-costing");
+  await flow.locator(":scope > summary").click();
+  const upload = (name, kind) => ({name, mimeType: "application/octet-stream", buffer: workbook(kind)});
+  await flow.getByLabel("Upload spreadsheet RFQ", {exact: true}).setInputFiles(upload("setup-rfq.xlsx", "rfq"));
+  await flow.getByLabel("Upload shared costing workbook", {exact: true}).setInputFiles(upload("setup-mechanical.xlsx", "cost"));
+  await expect(flow.getByRole("status")).toContainText("setup-mechanical.xlsx");
+  await flow.getByRole("button", {name: "Add workbook", exact: true}).click();
+  await flow.getByLabel("Workbook label", {exact: true}).fill("Electrical");
+  await flow.getByLabel("Upload costing workbook", {exact: true}).setInputFiles(upload("setup-electrical.xlsx", "cost"));
+  await expect(flow.getByRole("status")).toContainText("setup-electrical.xlsx");
+  await flow.getByLabel("Upload workbook instructions").setInputFiles({
+    name: "instructions.txt", mimeType: "text/plain", buffer: Buffer.from("Review the electrical costs."),
+  });
+  const prompt = flow.getByRole("textbox", {name: "Workbook instructions", exact: true});
+  await expect(prompt).toHaveValue("Review the electrical costs.");
+  await prompt.fill("Review both workbook outputs before transferring values.");
+  await flow.getByRole("combobox", {name: "RFQ sheet", exact: true}).selectOption("Tool list");
+  await expect(flow.getByText("Rows 2–4 · Description A · Quantity B")).toBeVisible();
+  await flow.getByRole("button", {name: "Continue to review values"}).click();
+  await expect(flow.getByRole("status")).toContainText("3 imported rows");
+  await page.reload();
+  await flow.locator(":scope > summary").click();
+  await flow.getByRole("combobox", {name: "Saved spreadsheet costing job"}).selectOption({label: "setup-rfq.xlsx · Extraction v1"});
+  await flow.getByRole("button", {name: "Open spreadsheet job"}).click();
+  await expect(flow.getByRole("status")).toContainText("3 imported rows");
+  const revision = "a".repeat(64);
+  const workflowDraft = {
+    revision,
+    plan: {workbooks: [{id: "electrical", label: "Electrical"}], steps: [
+      {id: "check", title: "Check electrical inputs", depends_on: [],
+        operation: {kind: "inspect", workbook_id: "electrical"},
+        checkpoint_before: {kind: "approval", prompt: "Confirm the electrical scope."}},
+      {id: "deliver", title: "Final costing", depends_on: ["check"],
+        operation: {kind: "export", workbook_id: "electrical"}},
+    ]}, assignments: [], issues: ["Confirm the destination mapping."],
+  };
+  await page.route("**/workbook-plan", (route) => route.fulfill({
+    json: route.request().method() === "GET" ? {draft: workflowDraft, stale: false} : workflowDraft,
+  }));
+  await flow.getByText("Workflow plan", {exact: true}).click();
+  await flow.getByRole("button", {name: "Generate workflow plan with Codex"}).click();
+  await expect(flow.getByText("Check electrical inputs", {exact: true})).toBeVisible();
+  await expect(flow.getByText("Pause before this step · Confirm the electrical scope.")).toBeVisible();
+  const paused = {revision, status: "paused", current_step: "check", completed_steps: [],
+    checkpoint: {kind: "approval", prompt: "Confirm the electrical scope."}, outputs: [], transfers: []};
+  await page.route("**/workbook-plan/run", (route) => {
+    expect(route.request().postDataJSON()).toEqual({revision});
+    return route.fulfill({json: paused});
+  });
+  await flow.getByRole("button", {name: "Continue to approval"}).click();
+  await flow.getByRole("button", {name: "Approve and run workbook plan"}).click();
+  await expect(flow.getByRole("status")).toContainText("Workflow paused at a checkpoint.");
+  await page.route("**/workbook-plan/continue", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      revision, step_id: "check", action: "resume", note: "Scope confirmed", values: {},
+    });
+    return route.fulfill({json: {revision, status: "completed", current_step: null,
+      completed_steps: ["check", "deliver"], outputs: [], transfers: []}});
+  });
+  await page.route(`**/workbook-plan/run/${revision}`, (route) => route.fulfill({json: paused}));
+  await page.reload();
+  await flow.locator(":scope > summary").click();
+  await flow.getByRole("combobox", {name: "Saved spreadsheet costing job"}).selectOption({label: "setup-rfq.xlsx · Extraction v1"});
+  await flow.getByRole("button", {name: "Open spreadsheet job"}).click();
+  await expect(page.getByRole("navigation", {name: "Costing steps"})
+    .getByRole("button", {name: "Approve and calculate"})).toHaveAttribute("aria-current", "step");
+  await expect(flow.getByText("Confirm the electrical scope.", {exact: true})).toBeVisible();
+  await flow.getByRole("textbox", {name: "Decision note (optional)"}).fill("Scope confirmed");
+  await flow.getByRole("button", {name: "Confirm and resume workflow"}).click();
+  await expect(flow.getByRole("status")).toContainText("Workflow calculation completed.");
+  await expect(page.getByRole("navigation", {name: "Costing steps"})
+    .getByRole("button", {name: "Download workbook"})).toHaveAttribute("aria-current", "step");
+  await expect(flow.getByRole("link", {name: "Download Electrical · Final costing"}))
+    .toHaveAttribute("href", /\/export\/deliver$/);
+  await expect(flow.getByRole("link", {name: "Download workflow audit"})).toBeVisible();
+  await page.getByRole("navigation", {name: "Costing steps"}).getByRole("button", {name: "Upload RFQ"}).click();
+  await expect(prompt).toHaveValue("Review both workbook outputs before transferring values.");
+  await expect(flow.getByLabel("Workbook label", {exact: true})).toHaveValue("Electrical");
+  await expect(flow.getByRole("combobox", {name: "Costing workbook", exact: true}).locator("option:checked")).toHaveText("setup-electrical.xlsx (version 1)");
+  await expect(flow.getByRole("combobox", {name: "Shared costing workbook", exact: true}).locator("option:checked")).toHaveText("setup-mechanical.xlsx (version 1)");
+});
