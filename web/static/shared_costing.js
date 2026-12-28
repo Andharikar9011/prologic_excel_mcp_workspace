@@ -851,6 +851,8 @@
   }
 
   function renderQuestions() {
+    const openRow = reviewArea.querySelector("details[data-review-row][open]");
+    const previousPage = reviewArea.querySelector("select[data-review-page]")?.value;
     reviewArea.replaceChildren();
     const ready = review.rows.filter((row) => row.status === "ready_for_review").length;
     reviewArea.append(element("p", `${ready} rows ready · ${review.rows.length - ready} rows need answers`));
@@ -859,12 +861,21 @@
     for (let start = 0; start < review.rows.length; start += 20) {
       page.select.add(new Option(`${start + 1}–${Math.min(start + 20, review.rows.length)}`, start));
     }
-    function showPage() {
-      const start = Number(page.select.value);
-      rows.replaceChildren(...review.rows.slice(start, start + 20).map(renderLine));
+    page.select.dataset.reviewPage = "";
+    if ([...page.select.options].some((option) => option.value === previousPage)) {
+      page.select.value = previousPage;
     }
-    page.select.addEventListener("change", showPage);
-    showPage();
+    function showPage(restoreRow = null) {
+      const start = Number(page.select.value);
+      rows.replaceChildren(...review.rows.slice(start, start + 20).map((row) => {
+        const card = renderLine(row);
+        card.open = restoreRow?.dataset.reviewRow === card.dataset.reviewRow &&
+          (row.pending.length > 0 || restoreRow.dataset.reviewPending === "0");
+        return card;
+      }));
+    }
+    page.select.addEventListener("change", () => showPage());
+    showPage(openRow);
     const prompt = element("details", undefined, "costing-details");
     const text = element("textarea");
     text.value = review.codex_prompt;
@@ -932,6 +943,9 @@
   function renderLine(row) {
     const line = row.line;
     const panel = element("details", undefined, "costing-details");
+    panel.setAttribute("name", "shared-costing-review-rows");
+    panel.dataset.reviewRow = String(line.row);
+    panel.dataset.reviewPending = String(row.pending.length);
     panel.append(element("summary", `Row ${line.row} · ${line.description || "Missing description"} · ${row.pending.length ? "Needs answers" : "Ready"}`));
     if (row.product_source?.selection) {
       const source = row.product_source;
